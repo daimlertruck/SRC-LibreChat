@@ -4,6 +4,7 @@ import { Navigate, useSearchParams } from 'react-router-dom';
 import { AlertCircle, Check, Info, Minus, Search } from 'lucide-react';
 import { Button, Input, MultiSelect, Spinner, TooltipAnchor } from '@librechat/client';
 import {
+  resolveInsightsConfig,
   INSIGHTS_MAX_RANGE_DAYS,
   INSIGHTS_SEARCH_MAX_LENGTH,
   INSIGHTS_SEARCH_MIN_LENGTH,
@@ -402,6 +403,15 @@ export default function InsightsView() {
     enabled: !!user && insightsFeatureEnabled,
     retry: false,
   });
+  const view = useMemo(
+    () => JSON.stringify({ ...insightsParams, page: 1, search: '' }),
+    [insightsParams],
+  );
+  const [shown, setShown] = useState<string | null>(null);
+  useEffect(() => {
+    if (insights.data && !insights.isPreviousData) setShown(view);
+  }, [insights.data, insights.isPreviousData, view]);
+  const stale = insights.isPreviousData === true && shown !== view;
   const response = insights.data;
   const selectionRequired = response != null && 'selectionRequired' in response;
   const data = selectionRequired ? undefined : response;
@@ -462,12 +472,13 @@ export default function InsightsView() {
     setPage(1);
   }, [isRecoveringAgentFilters, setUrlSearchParams, urlSearchParams]);
 
+  const markerLimit = resolveInsightsConfig(startupConfig?.interface?.insights).versionMarkerLimit;
   const versionDays = useMemo(() => {
     if (!data?.agentVersions || effectiveAgentIds.length !== 1) return undefined;
     const versions = data.agentVersions.filter(({ agentId }) => agentId === effectiveAgentIds[0]);
     if (versions.length === 0) return undefined;
-    return getVersionDays(data.daily, versions, timeZone);
-  }, [data, effectiveAgentIds, timeZone]);
+    return getVersionDays(data.daily, versions, timeZone, new Date(), markerLimit);
+  }, [data, effectiveAgentIds, markerLimit, timeZone]);
 
   const versionMarks = useMemo(
     () => (versionDays ? getVersionMarks(versionDays, localize) : undefined),
@@ -681,14 +692,14 @@ export default function InsightsView() {
               </span>
             </Panel>
           )}
-          {selectionRequired && !insights.isPreviousData && (
+          {selectionRequired && !stale && (
             <Panel>
               <p className="text-text-secondary text-sm">
                 {localize('com_insights_select_agents_to_load')}
               </p>
             </Panel>
           )}
-          {data && !insights.isPreviousData && (
+          {data && !stale && (
             <>
               <p className="text-text-secondary text-sm">
                 {localize('com_insights_last_used')}{' '}

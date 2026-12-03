@@ -8,9 +8,11 @@ const {
   createConcurrencyLimiter,
   loadSkillStates,
   resolveInitializationProjectContext,
+  projectsAccessFor,
   initializeAgent,
   primeInvokedSkillsForProfiles,
   createWorkspaceAttachmentPrimer,
+  createGeneratedFileQueue,
   validateAgentModel,
   extractManualSkills,
   GenerationJobManager,
@@ -56,12 +58,15 @@ const {
   initializeWithAuthority,
   retainScheduleMCPCompletion,
   scheduleExecution,
+  grantExecution,
   scheduleSubject,
   subscriptionSubject,
   keySubject,
   getMCPRequestContext,
   createSubagentCodeRouting,
   hasEntityEmbeddings,
+  isStableContextEnabled,
+  AgentNotFoundError,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -130,6 +135,7 @@ const { logViolation } = require('~/cache');
 const db = require('~/models');
 const { getFileStorage } = require('~/server/services/Files/operations');
 const { getAppConfig } = require('~/server/services/Config');
+const resolveWatchTools = require('~/server/services/Events/watch');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { encodeAndFormat } = require('~/server/services/Files/images/encode');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
@@ -283,13 +289,6 @@ const initializeClientWithProvider = async ({
   /** @type {Map<string, import('@librechat/api').ToolInputValidationError>} */
   const toolInputValidationErrors = new Map();
   const { contentParts, aggregateContent, stepMap } = createContentAggregator();
-  const artifactToolEndCallback = createToolEndCallback({
-    req,
-    res,
-    artifactPromises,
-    streamId,
-    jobCreatedAt,
-  });
 
   /** Query accessible skill IDs once per run (shared across all agents).
    *  Skills activate under strict opt-in semantics — see
@@ -382,7 +381,7 @@ const initializeClientWithProvider = async ({
   const validatedPrimaryAgentPromise = Promise.resolve(primaryAgentPromise).then(
     async (primaryAgent) => {
       if (!primaryAgent) {
-        throw new Error('Agent not found');
+        throw new AgentNotFoundError();
       }
 
       const validationResult = await validateAgentModel({
@@ -418,6 +417,20 @@ const initializeClientWithProvider = async ({
   const getRoutedToolContext = (agentId, executionContext) =>
     subagentCodeRouting?.getToolContext(agentId, executionContext);
   let runFileBindings;
+  const artifactToolEndCallback = createToolEndCallback({
+    req,
+    res,
+    artifactPromises,
+    streamId,
+    jobCreatedAt,
+    queueGeneratedFile: createGeneratedFileQueue({
+      agentToolContexts,
+      resolvePrimaryAgentId: () => primaryConfig?.id,
+      resolveExecutionContext: getRoutedToolContext,
+      resolveSharedContext: (agentId, executionContext) =>
+        runFileBindings.getContext(agentId, executionContext),
+    }),
+  });
   const resolveMcpServerName = (toolName, agentId) => {
     if (typeof toolName !== 'string' || typeof agentId !== 'string') {
       return undefined;
@@ -488,6 +501,7 @@ const initializeClientWithProvider = async ({
     runSignal: signal,
     foregroundRunId,
     attachedCommandStepIds: new Set(),
+    skillCalls: new Map(),
     ordinaryToolCancellation: ordinaryToolCancellationEnabled,
     backgroundCompletionResultMaxChars,
     loadTools: async (
@@ -614,6 +628,7 @@ const initializeClientWithProvider = async ({
       codeApiMaxRetryWaitMs: appConfig?.endpoints?.agents?.codeApiMaxRetryWaitMs,
       timeoutMs: appConfig?.endpoints?.agents?.workspaceAttachments?.timeoutMs,
       concurrency: appConfig?.endpoints?.agents?.workspaceAttachments?.concurrency,
+      uploadOrder: isStableContextEnabled(appConfig),
     },
   });
 
@@ -659,6 +674,8 @@ const initializeClientWithProvider = async ({
       getConvo: db.getConvo,
       getChatProject: db.getChatProject,
       getProjectFiles: db.getProjectFiles,
+      canUseProjects: projectsAccessFor(req.user, db),
+      projectsConfig: req.config?.projects,
     },
   );
 
@@ -694,6 +711,7 @@ const initializeClientWithProvider = async ({
       conversationId,
       requestedMode: runtimeRequestBody?.codeEnvironmentMode,
       requestedSelections: runtimeRequestBody?.codeWorkspaces,
+      defaultSelections: grantExecution(getMCPRequestContext(req, res))?.codeWorkspaces,
       readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id),
     });
   req.resolvedConversation = admittedConversation;
@@ -818,6 +836,7 @@ const initializeClientWithProvider = async ({
       requestBody: runtimeRequestBody,
       agent: primaryAgent,
       endpointOption,
+      modelSpec: selectedModelSpec,
       allowedProviders,
       isInitialAgent: true,
       accessibleSkillIds: primaryScopedSkillIds,
@@ -2133,6 +2152,7 @@ const initializeClientWithProvider = async ({
     subagentAggregatorsByToolCallId,
     subagentTasks,
     runFiles: runFileBindings.session,
+    watch: await resolveWatchTools({ user: req.user, agentId: primaryConfig.id, conversationId }),
     sdkFiles: createChatSdkFileSession({
       audit: (event) => logger.warn('[agents:sdk-files]', event),
       host: req.app?.locals?.sdkFileHost,

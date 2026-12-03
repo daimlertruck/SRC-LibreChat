@@ -34,6 +34,7 @@ import {
   requiresOAuthMachinery,
   requiresUserScopedConnection,
   resolveServerInstructions,
+  waitUntilDeadline,
 } from './utils';
 import {
   getMCPConnectionPoolKey,
@@ -889,13 +890,25 @@ export class MCPManager extends UserConnectionManager {
       }
 
       let awaitedRecovery: Promise<void> | undefined;
+      let awaitedRefresh: Promise<void> | undefined;
       while (true) {
         const userConnections = this.userConnections.get(userId);
         const connection = userConnections?.get(
           getMCPConnectionPoolKey(serverName, capabilityProfile),
         );
         if (!connection) {
-          return { tools: null };
+          /** A reconnect between dropping its connection and storing the new one: read the
+           *  catalog it republishes rather than send the caller on to open another. */
+          const refresh = this.getCatalogRefresh(userId, serverName);
+          if (refresh == null || refresh === awaitedRefresh) {
+            return { tools: null };
+          }
+          awaitedRefresh = refresh;
+          const wait = await waitUntilDeadline(refresh, undefined, signal);
+          if (!wait.settled) {
+            return { tools: null };
+          }
+          continue;
         }
 
         if (effectiveConfig == null) {
@@ -1549,6 +1562,7 @@ Please follow these instructions when using tools from the respective MCP server
     onOAuthCredentialsChanged,
     onOAuthCredentialsChanging,
     mcpApps,
+    imageInputMimeTypes,
     scheduledMCPInvocation,
     unattended,
   }: {
@@ -1581,6 +1595,8 @@ Please follow these instructions when using tools from the respective MCP server
     onOAuthCredentialsChanged?: t.UserConnectionContext['onOAuthCredentialsChanged'];
     onOAuthCredentialsChanging?: t.UserConnectionContext['onOAuthCredentialsChanging'];
     mcpApps?: TMCPAppsPolicy;
+    /** Image MIME types the request's endpoint accepts as input; see `resolveMCPImageInputMimeTypes`. */
+    imageInputMimeTypes?: readonly string[];
   }): Promise<t.FormattedToolResponse> {
     if (scheduledBearerInvocation) requestScopedConnections = scheduledBearerInvocation.context;
     const userId = user?.id;
@@ -2304,8 +2320,9 @@ Please follow these instructions when using tools from the respective MCP server
                   serverBinding,
                   toolArgs: toolArguments,
                   mcpApps: admittedMCPApps,
+                  imageInputMimeTypes,
                 }
-              : { mcpApps: admittedMCPApps },
+              : { mcpApps: admittedMCPApps, imageInputMimeTypes },
           ),
           toolResult?.isError === true,
         );

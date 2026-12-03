@@ -6,6 +6,7 @@ import type {
   PaneOptionSettings,
   MessageAudioProps,
   NewConversationParams,
+  NewConversationOptions,
 } from '@librechat/chat/react';
 import type { UseMutationResult } from '@tanstack/react-query';
 import type { MessageIconData } from '@librechat/chat/react';
@@ -25,11 +26,6 @@ export interface ConfigFieldDetail {
   description: string;
   /** Whether the field holds a secret and should be masked (defaults to masked when omitted). */
   sensitive?: boolean;
-}
-
-export enum PromptsEditorMode {
-  SIMPLE = 'simple',
-  ADVANCED = 'advanced',
 }
 
 export enum STTEndpoints {
@@ -69,6 +65,8 @@ export type NavLink = {
   icon: LucideIcon | React.FC;
   Component?: React.ComponentType;
   onClick?: (e?: React.MouseEvent) => void;
+  /** The action leaves the page it is on, so an editor with unsaved edits is asked first. */
+  navigates?: boolean;
   variant?: 'default' | 'ghost';
   disabled?: boolean;
   id: string;
@@ -343,21 +341,7 @@ export type TAuthConfig = {
   optional?: boolean;
 };
 
-export type IconProps = Pick<t.TMessage, 'isCreatedByUser' | 'model'> &
-  Pick<t.TConversation, 'chatGptLabel' | 'modelLabel'> & {
-    size?: number;
-    button?: boolean;
-    iconURL?: string;
-    message?: boolean;
-    className?: string;
-    iconClassName?: string;
-    endpoint?: t.EModelEndpoint | string | null;
-    endpointType?: t.EModelEndpoint | null;
-    endpointsConfig?: t.TEndpointsConfig | null;
-    assistantName?: string;
-    agentName?: string;
-    error?: boolean;
-  };
+export type { IconProps } from '@librechat/chat/components';
 
 export type Option = Record<string, unknown> & {
   label?: string;
@@ -398,7 +382,7 @@ export type TLoginLayoutContext = {
   setHeaderText: React.Dispatch<React.SetStateAction<string>>;
 };
 
-export type ConvoGenerator = (params: NewConversationParams) => void | t.TConversation;
+export type ConvoGenerator = (params: NewConversationOptions) => void | t.TConversation;
 
 export type { TResData, TBaseResData, TFinalResData } from '@librechat/chat';
 

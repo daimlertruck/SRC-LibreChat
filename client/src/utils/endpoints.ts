@@ -567,6 +567,33 @@ export function getModelSpecPreset(modelSpec?: t.TModelSpec) {
   };
 }
 
+/**
+ * The model spec a saved preset keeps when it is applied: the spec it was saved from,
+ * while that spec is still offered and still serves the preset's endpoint and model
+ * (or agent/assistant). Otherwise `null`, so a stale or repointed name never reaches the
+ * selector or the server. Hidden specs are absent from the client list and clear as well.
+ */
+export function resolvePresetSpec(
+  preset: Pick<t.TPreset, 'spec' | 'endpoint' | 'model' | 'agent_id' | 'assistant_id'>,
+  modelSpecs?: t.TModelSpec[],
+): string | null {
+  if (!preset.spec) {
+    return null;
+  }
+  const modelSpec = modelSpecs?.find((spec) => spec.name === preset.spec);
+  const endpoint = resolveModelSpecEndpoint(modelSpec);
+  if (!modelSpec || !endpoint || endpoint !== preset.endpoint) {
+    return null;
+  }
+  let target: 'agent_id' | 'assistant_id' | 'model' = 'model';
+  if (isAgentsEndpoint(endpoint)) {
+    target = 'agent_id';
+  } else if (isAssistantsEndpoint(endpoint)) {
+    target = 'assistant_id';
+  }
+  return (modelSpec.preset[target] || null) === (preset[target] || null) ? modelSpec.name : null;
+}
+
 /** Fields set by a model spec that should be cleared when switching to a non-spec conversation. */
 export const specDisplayFieldReset = {
   spec: null as string | null,
@@ -701,21 +728,7 @@ export function normalizeStartupConfigModelSpecs(config: t.TStartupConfig): t.TS
   return { ...config, modelSpecs: { ...modelSpecs, list: normalized } };
 }
 
-/** Gets the default frontend-facing endpoint, dependent on iconURL definition.
- *
- * If the iconURL is defined in the endpoint config, use it, otherwise use the endpoint
- */
-export function getIconEndpoint({
-  endpointsConfig,
-  iconURL,
-  endpoint,
-}: {
-  endpointsConfig?: t.TEndpointsConfig;
-  iconURL?: string | null;
-  endpoint?: string | null;
-}) {
-  return (endpointsConfig?.[iconURL ?? ''] ? (iconURL ?? endpoint) : endpoint) ?? '';
-}
+export { getIconEndpoint } from '@librechat/chat';
 
 export const getEntity = ({
   endpoint,

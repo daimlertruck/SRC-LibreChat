@@ -39,6 +39,7 @@ export * from './mcp/openid';
 export * from './mcp/cache';
 export * from './mcp/tools';
 export * from './mcp/apps';
+export * from './mcp/imageInput';
 export * from './mcp/apps/controller';
 export * from './mcp/apps/binding';
 export * from './mcp/apps/limits';
@@ -98,6 +99,7 @@ export * from './prompts';
 export * from './projects';
 /* Conversations */
 export * from './conversations';
+export * from './titles';
 /* Messages */
 export * from './messages';
 /* Skills */
@@ -137,8 +139,10 @@ export * from './shared-links/agents';
 export * from './shared-links/fork';
 export * from './shared-links/service';
 export * from './shared-links/config';
+export * from './shared-links/files';
 export * from './shared-links/http';
 export * from './shared-links/protection';
+export * from './shared-links/publication';
 export * from './shared-links/session';
 /* Stream */
 export * from './stream';
@@ -188,3 +192,4 @@ export * from './channels/artifacts';
 export * from './channels/artifactStorage';
 export * from './channels/cleanup';
 export * from './channels/summary';
+export * from './tracking/request';

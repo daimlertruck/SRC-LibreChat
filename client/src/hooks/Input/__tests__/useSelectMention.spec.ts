@@ -90,4 +90,74 @@ describe('useSelectMention', () => {
     mockStoredModularChat = false;
     expect(pick()).toBe('new');
   });
+
+  it('hands every pick made in the unsent chat over as a change of its target', () => {
+    const newConversation = jest.fn();
+    const { result } = renderHook(() =>
+      useSelectMention({
+        presets: [{ presetId: 'p-1', endpoint: EModelEndpoint.google }] as TPreset[],
+        modelSpecs: [
+          { name: 'fast', preset: { endpoint: EModelEndpoint.anthropic } },
+        ] as TModelSpec[],
+        endpointsConfig,
+        newConversation,
+        getConversation: () =>
+          ({ conversationId: 'new', endpoint: EModelEndpoint.openAI }) as TConversation,
+      }),
+    );
+
+    result.current.onSelectMention?.(option('endpoint', EModelEndpoint.google));
+    result.current.onSelectMention?.(option('modelSpec', 'fast'));
+    result.current.onSelectMention?.(option('preset', 'p-1'));
+
+    expect(newConversation).toHaveBeenCalledTimes(3);
+    for (const [options] of newConversation.mock.calls) {
+      expect(options).toEqual(expect.objectContaining({ retarget: true }));
+    }
+  });
+
+  it('keeps a matching model spec and clears a stale one when selecting a preset mention', () => {
+    const newConversation = jest.fn();
+    const { result } = renderHook(() =>
+      useSelectMention({
+        presets: [
+          {
+            presetId: 'p-valid',
+            endpoint: EModelEndpoint.openAI,
+            model: 'gpt-fast',
+            spec: 'fast',
+          },
+          {
+            presetId: 'p-stale',
+            endpoint: EModelEndpoint.openAI,
+            model: 'gpt-other',
+            spec: 'fast',
+          },
+        ] as TPreset[],
+        modelSpecs: [
+          { name: 'fast', preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-fast' } },
+        ] as TModelSpec[],
+        endpointsConfig,
+        newConversation,
+        getConversation: () =>
+          ({ conversationId: 'new', endpoint: EModelEndpoint.google }) as TConversation,
+      }),
+    );
+
+    result.current.onSelectMention?.(option('preset', 'p-valid'));
+    result.current.onSelectMention?.(option('preset', 'p-stale'));
+
+    expect(newConversation).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        preset: expect.objectContaining({ spec: 'fast' }),
+      }),
+    );
+    expect(newConversation).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        preset: expect.objectContaining({ spec: null }),
+      }),
+    );
+  });
 });

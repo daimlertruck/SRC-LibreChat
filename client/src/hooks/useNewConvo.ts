@@ -1,9 +1,9 @@
 import { useCallback, useMemo } from 'react';
-import { useAtom, useSetAtom } from 'jotai';
+import { useAtom, useStore, useSetAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilValue, useRecoilCallback } from 'recoil';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { filesFamily, submissionByIndex } from '@librechat/chat/react';
+import { filesFamily, isSubmittingFamily, submissionByIndex } from '@librechat/chat/react';
 import {
   Constants,
   QueryKeys,
@@ -55,6 +55,7 @@ import {
   setDocumentTitle,
 } from '~/utils';
 import { useDeleteFilesMutation, useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
+import { guardPlaygroundNavigation } from '~/components/Chat/Playground/state';
 import { supersedeNavigation } from './Conversations/useNavigateToConvo';
 import useGetConversation from './Conversations/useGetConversation';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
@@ -118,6 +119,12 @@ function restoreRememberedTarget(
   return { ...conversation, endpoint, assistant_id: assistantId, model };
 }
 
+/** Uploads made for an assistants endpoint live in that provider's storage, while every other
+ * endpoint shares the app's own, so attachments can follow a switch that stays on one side. */
+function sharesUploads(from?: string | null, to?: string | null): boolean {
+  return from === to || (!isAssistantsEndpoint(from) && !isAssistantsEndpoint(to));
+}
+
 /**
  * `routed` is false for a pane the page's route does not address, such as a conversation open
  * beside the chat. Such a pane holds one conversation: it takes a change to that conversation
@@ -133,6 +140,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
   const clearAllConversations = store.useClearConvoState();
   const defaultPreset = useRecoilValue(store.defaultPreset);
   const { setConversation } = store.useSetConversationAtom(index);
+  const jotaiStore = useStore();
   const [files, setFiles] = useAtom(filesFamily(index));
   const setSubmission = useSetAtom(submissionByIndex(index));
   const { data: endpointsConfig = {} as TEndpointsConfig } = useGetEndpointsQuery();
@@ -348,16 +356,18 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
   );
 
   const newConversation = useCallback(
-    function createNewConvo({
-      template: _template = {},
-      preset: _preset,
-      modelsData,
-      disableFocus,
-      buildDefault = true,
-      keepAddedConvos = false,
-      keepComposerState = false,
-      disableParams,
-    }: NewConversationOptions = {}) {
+    function createNewConvo(options: NewConversationOptions = {}) {
+      const {
+        template: _template = {},
+        preset: _preset,
+        modelsData,
+        disableFocus,
+        buildDefault = true,
+        keepAddedConvos = false,
+        keepComposerState = false,
+        retarget = false,
+        disableParams,
+      } = options;
       const nextConversationId = _template.conversationId ?? '';
       if (!routed) {
         const held = getConversation()?.conversationId ?? '';
@@ -365,9 +375,31 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           return;
         }
       }
+      // Route hydration passes its saved record as both template and preset.
+      const changesPreset = _preset != null && _preset !== _template;
+      if (
+        routed &&
+        jotaiStore.set(
+          guardPlaygroundNavigation,
+          retarget || changesPreset ? null : nextConversationId,
+          () => createNewConvo(options),
+        )
+      )
+        return;
+      const prevConversation = getConversation();
+      /** A selection made in the unsent chat changes what that chat is sent to, and the user stays
+       * in its composer, so the attachments stay with it, as an open conversation's do through the
+       * same switch. Once a run is in flight the chat is no longer unsent, so it starts over. */
+      const keepsComposer =
+        keepComposerState ||
+        (retarget &&
+          (!prevConversation?.conversationId ||
+            prevConversation.conversationId === Constants.NEW_CONVO) &&
+          !jotaiStore.get(isSubmittingFamily(index)) &&
+          sharesUploads(prevConversation?.endpoint, _preset?.endpoint ?? _template.endpoint));
       const keepsExistingDraft =
         modelsData != null ||
-        keepComposerState ||
+        keepsComposer ||
         (nextConversationId !== '' &&
           nextConversationId !== Constants.NEW_CONVO &&
           !nextConversationId.startsWith('_'));
@@ -409,7 +441,6 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
         preset = getModelSpecPreset(defaultModelSpec);
       }
 
-      const prevConversation = getConversation();
       conversation = clearInheritedAgentWorkspace(conversation, prevConversation);
       applyModelSpecEffects({
         startupConfig,
@@ -419,11 +450,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
         prevSpecName: prevConversation?.spec,
       });
 
-      if (
-        conversation.conversationId === Constants.NEW_CONVO &&
-        !modelsData &&
-        !keepComposerState
-      ) {
+      if (conversation.conversationId === Constants.NEW_CONVO && !modelsData && !keepsComposer) {
         const sourceDraftId =
           !prevConversation?.conversationId ||
           prevConversation.conversationId === Constants.NEW_CONVO
@@ -574,6 +601,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
       files,
       routed,
       setFiles,
+      jotaiStore,
       agentsMap,
       saveDrafts,
       mutateAsync,
