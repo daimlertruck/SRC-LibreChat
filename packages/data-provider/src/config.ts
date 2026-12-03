@@ -24,6 +24,14 @@ import {
   MAX_PII_PATTERN_LENGTH,
 } from './filters';
 import {
+  INSIGHTS_FAILURE_LIMIT,
+  INSIGHTS_COMMENT_LIMIT,
+  INSIGHTS_MAX_RANGE_DAYS,
+  INSIGHTS_FAILURE_LIMIT_MAX,
+  INSIGHTS_COMMENT_LIMIT_MAX,
+  INSIGHTS_VERSION_MARKER_LIMIT,
+} from './types/insights';
+import {
   REFILL_INTERVAL_UNITS,
   BALANCE_DISPLAY_MODES,
   BALANCE_REFILL_MODES,
@@ -39,12 +47,6 @@ import {
   eReasoningParameterFormatSchema,
   eReasoningResponseKeySchema,
 } from './schemas';
-import {
-  INSIGHTS_COMMENT_LIMIT,
-  INSIGHTS_MAX_RANGE_DAYS,
-  INSIGHTS_COMMENT_LIMIT_MAX,
-  INSIGHTS_VERSION_MARKER_LIMIT,
-} from './types/insights';
 import { runGrantResourceBindingSchema } from './types/runGrant';
 import { connectionKinds } from './types/connections';
 import { partialWithoutDefaults } from './zod';
@@ -3678,6 +3680,7 @@ const insightsConfigSchema = z
     adminAutoSelectAllAgents: z.boolean().optional(),
     commentLimit: z.number().int().min(1).max(INSIGHTS_COMMENT_LIMIT_MAX).optional(),
     versionMarkerLimit: z.number().int().min(1).max(INSIGHTS_MAX_RANGE_DAYS).optional(),
+    failureLimit: z.number().int().min(1).max(INSIGHTS_FAILURE_LIMIT_MAX).optional(),
   })
   .strict();
 
@@ -3688,6 +3691,7 @@ export type TResolvedInsightsConfig = {
   adminAutoSelectAllAgents: boolean;
   commentLimit: number;
   versionMarkerLimit: number;
+  failureLimit: number;
 };
 
 export function resolveInsightsConfig(
@@ -3700,6 +3704,7 @@ export function resolveInsightsConfig(
     adminAutoSelectAllAgents: config?.adminAutoSelectAllAgents ?? false,
     commentLimit: config?.commentLimit ?? INSIGHTS_COMMENT_LIMIT,
     versionMarkerLimit: config?.versionMarkerLimit ?? INSIGHTS_VERSION_MARKER_LIMIT,
+    failureLimit: config?.failureLimit ?? INSIGHTS_FAILURE_LIMIT,
   };
 }
 

@@ -39,6 +39,7 @@ export function Sparkline({
   format,
   versionMarks,
   hour,
+  timeZone = 'UTC',
 }: {
   values: SparklinePoint[];
   label: string;
@@ -46,6 +47,7 @@ export function Sparkline({
   format?: 'currency';
   versionMarks?: VersionMark[];
   hour?: 'numeric';
+  timeZone?: string;
 }) {
   const patternId = useId().replace(/:/g, '');
   const [activeIndex, setActiveIndex] = useState<number>();
@@ -75,7 +77,7 @@ export function Sparkline({
     day: 'numeric',
     year: 'numeric',
     hour,
-    timeZone: 'UTC',
+    timeZone,
   });
   const markedVersions = points.flatMap((point, index) => {
     const mark = versionMarks?.[index];

@@ -188,19 +188,22 @@ describe('Insights handlers', () => {
       toTimestamp: undefined,
       timeZone: undefined,
       commentLimit: 20,
+      failureLimit: 8,
     });
     expect(json).toHaveBeenCalledWith(emptyInsights);
   });
 
-  it('passes the configured comment limit to the data layer', async () => {
+  it('passes the configured comment and failure limits to the data layer', async () => {
     const { handler, getInsights } = createDashboardHandler();
 
     await handler(
-      createRequest({}, { ...enabledConfig, commentLimit: 5 }),
+      createRequest({}, { ...enabledConfig, commentLimit: 5, failureLimit: 3 }),
       createResponse().response,
     );
 
-    expect(getInsights).toHaveBeenCalledWith(expect.objectContaining({ commentLimit: 5 }));
+    expect(getInsights).toHaveBeenCalledWith(
+      expect.objectContaining({ commentLimit: 5, failureLimit: 3 }),
+    );
   });
 
   it('sorts and deduplicates an authorized agent subset', async () => {

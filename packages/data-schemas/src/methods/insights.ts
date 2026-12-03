@@ -5,6 +5,7 @@ import {
   ViolationTypes,
   CREDITS_PER_USD,
   INSIGHTS_COMMENT_LIMIT,
+  INSIGHTS_FAILURE_LIMIT,
   INSIGHTS_MAX_RANGE_DAYS,
   parseLangChainErrorCode,
   INSIGHTS_SEARCH_MAX_LENGTH,
@@ -43,6 +44,7 @@ export type InsightsOptions = TInsightsParams & {
   agents?: TInsightsAgent[];
   showDetails?: boolean;
   commentLimit?: number;
+  failureLimit?: number;
 };
 
 export type InsightsResult = TInsightsResponse;
@@ -59,22 +61,19 @@ type CommentRow = {
   tag?: TFeedbackTagKey;
   text: string;
 };
-type FailureUsers = { affected: number; repeated: number };
-type FailureRow = {
-  createdAt: Date;
-  insightsAgentId: string;
-  outcome: TInsightsFailure['status'];
-  contentErrors?: unknown;
-  errorText?: unknown;
-};
 type ConversationDay = { date: string; conversations: number };
 type ModelSpend = { date: string; model: unknown; credits: number; usageTokens: number };
 type ReplyIdentity = { conversationId: string; user: string; messageId: string };
 type ReplyModel = { _id: ReplyIdentity; model: unknown };
 type ReplyOutcome = ReplyIdentity & {
-  outcome: 'completed' | 'failed' | 'interrupted';
+  createdAt: Date;
+  insightsAgentId: string;
+  outcome: 'completed' | TInsightsFailure['status'];
   rating?: unknown;
+  contentErrors?: unknown;
+  errorText?: unknown;
 };
+type FailureReply = ReplyOutcome & { outcome: TInsightsFailure['status'] };
 type DailyUsers = { date: string; users: number };
 type UserMessageTotals = { messages: number };
 type RecentConversation = { conversationId: string; agentId: string; date: Date; userId: string };
@@ -111,7 +110,6 @@ const rangeDays = { '24h': 1, '7d': 7, '30d': 30 };
 const defaultRange = '7d';
 const churnedUserWindowDays = 28;
 const churnedUserLimit = 8;
-const recentFailureLimit = 8;
 const dayMs = 24 * 60 * 60 * 1000;
 const hourMs = dayMs / 24;
 const replyUsageWindowMs = dayMs;
@@ -257,7 +255,7 @@ function failureCode(text: unknown): string | null {
   return parseLangChainErrorCode(text) ?? payloadCode(text);
 }
 
-function failureCategory(row: FailureRow): TInsightsFailureCategory | null {
+function failureCategory(row: FailureReply): TInsightsFailureCategory | null {
   const texts = [...(Array.isArray(row.contentErrors) ? row.contentErrors : []), row.errorText];
   for (const text of texts) {
     const code = failureCode(text);
@@ -280,34 +278,29 @@ function validTimeZone(timeZone?: string) {
   }
 }
 
-function dateKey(date: Date, timeZone: string, withHour = false) {
+function dateKey(date: Date, timeZone: string) {
   const parts = new Intl.DateTimeFormat('en', {
     day: '2-digit',
     month: '2-digit',
     timeZone,
     year: 'numeric',
-    ...(withHour && { hour: '2-digit', hourCycle: 'h23' as const }),
   }).formatToParts(date);
   const values = new Map(parts.map((part) => [part.type, part.value]));
-  const day = `${values.get('year')}-${values.get('month')}-${values.get('day')}`;
-  return withHour ? `${day}T${values.get('hour')}` : day;
+  return `${values.get('year')}-${values.get('month')}-${values.get('day')}`;
 }
 
-function hourlyFailures(
-  rows: TInsightsFailureHour[],
-  from: Date,
-  to: Date,
-  timeZone: string,
-): TInsightsFailureHour[] {
-  const hours = new Map<string, TInsightsFailureHour>();
-  const addHour = (time: Date) => {
-    const hour = dateKey(time, timeZone, true);
-    hours.set(hour, { hour, failed: 0, interrupted: 0 });
-  };
-  for (let time = from.getTime(); time <= to.getTime(); time += hourMs) addHour(new Date(time));
-  addHour(to);
-  for (const row of rows) hours.set(row.hour, row);
-  return [...hours.values()].sort((left, right) => left.hour.localeCompare(right.hour));
+const hourStart = (time: number) => Math.floor(time / hourMs) * hourMs;
+
+function hourlyFailures(failures: FailureReply[], from: Date, to: Date): TInsightsFailureHour[] {
+  const hours = new Map<number, TInsightsFailureHour>();
+  for (let time = hourStart(from.getTime()); time <= to.getTime(); time += hourMs) {
+    hours.set(time, { hour: new Date(time).toISOString(), failed: 0, interrupted: 0 });
+  }
+  for (const failure of failures) {
+    const hour = hours.get(hourStart(failure.createdAt.getTime()));
+    if (hour) hour[failure.outcome] += 1;
+  }
+  return [...hours.values()];
 }
 
 function dateKeyValue(key: string) {
@@ -624,11 +617,6 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       $lte: to,
     });
     const messagePipeline = messageScope(messageMatch, agentIds);
-    const failurePipeline: PipelineStage[] = [
-      ...messagePipeline,
-      { $addFields: { insightsOutcome: responseOutcome } },
-      { $match: { insightsOutcome: { $in: ['failed', 'interrupted'] } } },
-    ];
 
     const requestedSearch = options.search?.trim().slice(0, INSIGHTS_SEARCH_MAX_LENGTH) ?? '';
     const search =
@@ -689,9 +677,6 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       replyRows,
       commentRows,
       agentVersions,
-      failureRows,
-      failureUsers,
-      failureHours,
     ] = await Promise.all([
       Conversation.aggregate<ConversationDay>([
         ...conversationPipeline,
@@ -891,8 +876,12 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
             conversationId: 1,
             user: 1,
             messageId: 1,
+            createdAt: 1,
+            insightsAgentId: 1,
             outcome: responseOutcome,
             rating: responseRating,
+            contentErrors: '$content.error',
+            errorText: { $cond: [{ $eq: ['$error', true] }, '$text', null] },
           },
         },
         { $match: { outcome: { $ne: null } } },
@@ -928,47 +917,6 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       agentIds.length === 1
         ? getSavedVersions(mongoose, agentIds[0], options.tenantId)
         : Promise.resolve(undefined),
-      Message.aggregate<FailureRow>([
-        ...failurePipeline,
-        { $sort: { createdAt: -1, _id: -1 } },
-        { $limit: recentFailureLimit },
-        {
-          $project: {
-            _id: 0,
-            createdAt: 1,
-            insightsAgentId: 1,
-            outcome: '$insightsOutcome',
-            contentErrors: '$content.error',
-            errorText: { $cond: [{ $eq: ['$error', true] }, '$text', null] },
-          },
-        },
-      ]),
-      Message.aggregate<FailureUsers>([
-        ...failurePipeline,
-        { $group: { _id: '$user', failures: { $sum: 1 } } },
-        {
-          $group: {
-            _id: null,
-            affected: { $sum: 1 },
-            repeated: { $sum: { $cond: [{ $gt: ['$failures', 1] }, 1, 0] } },
-          },
-        },
-      ]),
-      (options.range ?? defaultRange) === '24h'
-        ? Message.aggregate<TInsightsFailureHour>([
-            ...failurePipeline,
-            {
-              $group: {
-                _id: {
-                  $dateToString: { format: '%Y-%m-%dT%H', date: '$createdAt', timezone: timeZone },
-                },
-                failed: outcomeCount('failed'),
-                interrupted: outcomeCount('interrupted'),
-              },
-            },
-            { $project: { _id: 0, hour: '$_id', failed: 1, interrupted: 1 } },
-          ])
-        : Promise.resolve(null),
     ]);
 
     const days = new Map<string, TInsightsDailyPoint>();
@@ -1053,16 +1001,28 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     }
     for (const row of dailyUsers) addDay(days, row.date).users = row.users;
     const agentNames = new Map((options.agents ?? []).map((agent) => [agent.id, agent.name]));
+    const failures = replyRows.filter(
+      (reply): reply is FailureReply => reply.outcome !== 'completed',
+    );
+    const failuresByUser = _.countBy(failures, 'user');
     const recentFailures: TInsightsRecentFailures = {
-      affectedUsers: failureUsers[0]?.affected ?? 0,
-      repeatedUsers: failureUsers[0]?.repeated ?? 0,
-      occurrences: failureRows.map((row) => ({
-        at: row.createdAt.toISOString(),
-        agentId: row.insightsAgentId,
-        status: row.outcome,
-        category: failureCategory(row),
-      })),
-      ...(failureHours && { hourly: hourlyFailures(failureHours, from, to, timeZone) }),
+      affectedUsers: _.size(failuresByUser),
+      repeatedUsers: _.filter(failuresByUser, (count) => count > 1).length,
+      occurrences: _.orderBy(
+        failures,
+        [(reply) => reply.createdAt.getTime(), 'messageId'],
+        ['desc', 'desc'],
+      )
+        .slice(0, options.failureLimit ?? INSIGHTS_FAILURE_LIMIT)
+        .map((reply) => ({
+          at: reply.createdAt.toISOString(),
+          agentId: reply.insightsAgentId,
+          status: reply.outcome,
+          category: failureCategory(reply),
+        })),
+      ...((options.range ?? defaultRange) === '24h' && {
+        hourly: hourlyFailures(failures, from, to),
+      }),
     };
     const aggregate: TInsightsAggregateResponse = {
       agents: options.agents ?? [],

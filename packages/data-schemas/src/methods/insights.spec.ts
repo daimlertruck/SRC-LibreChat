@@ -506,7 +506,7 @@ describe('Insights methods', () => {
     expect(JSON.stringify(aggregate)).not.toContain(privateValue);
     expect(userFind).not.toHaveBeenCalled();
     expect(conversationAggregate).toHaveBeenCalledTimes(1);
-    expect(messageAggregate).toHaveBeenCalledTimes(7);
+    expect(messageAggregate).toHaveBeenCalledTimes(5);
     const pipelines = [
       ...conversationAggregate.mock.calls,
       ...messageAggregate.mock.calls,
@@ -598,6 +598,70 @@ describe('Insights methods', () => {
     const serialized = JSON.stringify(recentFailures);
     for (const hidden of [privateValue, owner, other, 'rate-limited', 'overloaded_error']) {
       expect(serialized).not.toContain(hidden);
+    }
+
+    const limited = await createInsightsMethods(mongoose).getInsights({
+      tenantId: 'tenant-a',
+      range: '24h',
+      agentIds: ['agent-a'],
+      showDetails: false,
+      failureLimit: 2,
+    });
+    expect(limited.recentFailures?.occurrences.map(({ category }) => category)).toEqual([
+      'limit',
+      'other',
+    ]);
+    expect(limited.recentFailures?.affectedUsers).toBe(2);
+  });
+
+  it('keeps the two hours that share a local time apart when clocks go back', async () => {
+    jest.useFakeTimers({
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+      ],
+    });
+    jest.setSystemTime(new Date('2026-10-25T12:00:00Z'));
+    try {
+      const user = new mongoose.Types.ObjectId().toString();
+      await fixtures.conversations.insertOne({
+        conversationId: 'fall-back',
+        user,
+        initial_agent_id: 'agent-a',
+        createdAt: new Date('2026-10-24T20:00:00Z'),
+      });
+      await fixtures.messages.insertMany(
+        ['2026-10-25T00:30:00Z', '2026-10-25T01:30:00Z'].map((time, index) => ({
+          messageId: `failure-${index}`,
+          conversationId: 'fall-back',
+          user,
+          isCreatedByUser: false,
+          error: true,
+          createdAt: new Date(time),
+        })),
+      );
+
+      const { recentFailures } = await createScopedInsightsMethods().getInsights({
+        range: '24h',
+        timeZone: 'Europe/Lisbon',
+        showDetails: false,
+      });
+
+      const failed = (hour: string) =>
+        recentFailures?.hourly?.find((point) => point.hour === hour)?.failed;
+      expect(recentFailures?.hourly).toHaveLength(25);
+      expect(failed('2026-10-25T00:00:00.000Z')).toBe(1);
+      expect(failed('2026-10-25T01:00:00.000Z')).toBe(1);
+    } finally {
+      jest.useRealTimers();
     }
   });
 

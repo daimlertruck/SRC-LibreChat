@@ -111,6 +111,7 @@ export function createInsightsHandler({
         showDetails: configuredShowDetails,
         adminAutoSelectAllAgents,
         commentLimit,
+        failureLimit,
       } = resolveInsightsConfig(req.config?.interfaceConfig?.insights, isLegacyInsightsEnabled());
       if (!enabled) {
         res.status(404).json({ message: 'Not found' });
@@ -170,6 +171,7 @@ export function createInsightsHandler({
         toTimestamp: stringValue(req.query.toTimestamp),
         timeZone: timeZoneValue(req.query.timeZone),
         commentLimit,
+        failureLimit,
       });
       res.json(insights);
     } catch (error) {

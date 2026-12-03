@@ -150,6 +150,8 @@ describe('Insights configuration', () => {
     { commentLimit: '20' },
     { versionMarkerLimit: 0 },
     { versionMarkerLimit: 31 },
+    { failureLimit: 0 },
+    { failureLimit: 51 },
   ])('rejects unsupported configuration %p', (insights) => {
     expect(configSchema.safeParse({ version: '1.3.9', interface: { insights } }).success).toBe(
       false,
@@ -163,18 +165,20 @@ describe('Insights configuration', () => {
       adminAutoSelectAllAgents: false,
       commentLimit: 20,
       versionMarkerLimit: 5,
+      failureLimit: 8,
     };
     expect(resolveInsightsConfig()).toEqual(disabled);
     expect(resolveInsightsConfig({ enabled: true })).toEqual({ ...disabled, enabled: true });
   });
 
-  it('accepts comment and version marker limits within bounds', () => {
-    const insights = { enabled: true, commentLimit: 100, versionMarkerLimit: 30 };
+  it('accepts comment, version marker and failure limits within bounds', () => {
+    const insights = { enabled: true, commentLimit: 100, versionMarkerLimit: 30, failureLimit: 50 };
     expect(
       configSchema.parse({ version: '1.3.9', interface: { insights } }).interface?.insights,
     ).toEqual(insights);
     expect(resolveInsightsConfig({ commentLimit: 5 }).commentLimit).toBe(5);
     expect(resolveInsightsConfig({ versionMarkerLimit: 2 }).versionMarkerLimit).toBe(2);
+    expect(resolveInsightsConfig({ failureLimit: 3 }).failureLimit).toBe(3);
   });
 });
 

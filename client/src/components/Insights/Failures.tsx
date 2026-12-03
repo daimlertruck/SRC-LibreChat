@@ -115,12 +115,13 @@ export default function RecentFailures({
       {failures.hourly ? (
         <Sparkline
           values={failures.hourly.map(({ hour, failed, interrupted }) => ({
-            date: `${hour}:00:00Z`,
+            date: hour,
             value: failed + interrupted,
           }))}
           label={trendAccessibleLabel}
           locale={locale}
           hour="numeric"
+          timeZone={timeZone}
         />
       ) : (
         <Sparkline
