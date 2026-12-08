@@ -174,7 +174,7 @@ export type AgentListSortOption = AgentSortOption | 'recent';
 const AGENT_SORT_CONFIG: Record<
   AgentListSortOption,
   {
-    field: 'createdAt' | 'updatedAt' | 'favoriteCount' | 'authorSortKey';
+    field: 'createdAt' | 'updatedAt' | 'favoriteCount' | 'usageScore' | 'authorSortKey';
     direction: 1 | -1;
     tieBreakDirection: 1 | -1;
     valueType: 'date' | 'number' | 'string';
@@ -209,6 +209,13 @@ const AGENT_SORT_CONFIG: Record<
     valueType: 'number',
     version: 1,
   },
+  trending: {
+    field: 'usageScore',
+    direction: -1,
+    tieBreakDirection: 1,
+    valueType: 'number',
+    version: 1,
+  },
   // Version 2 records the normalized (`$toLower`) comparison key.
   author: {
     field: 'authorSortKey',
@@ -225,9 +232,12 @@ const AGENT_SORT_CONFIG: Record<
  * has never been returned by this endpoint, and leaking any of them would make the
  * response shape depend on `?sort=`.
  */
+const READ_STAMPED_SORTS: ReadonlySet<AgentListSortOption> = new Set(['popular', 'trending']);
+
 const INTERNAL_SORT_FIELDS = [
   'createdAt',
   'favoriteCount',
+  'usageScore',
   'authorDisplayName',
   'authorSortKey',
 ] as const;
@@ -461,7 +471,7 @@ function decodeAgentSortCursor(
       }
     }
     const readAt =
-      sort === 'popular' &&
+      READ_STAMPED_SORTS.has(sort) &&
       typeof decoded.readAt === 'number' &&
       Number.isSafeInteger(decoded.readAt)
         ? decoded.readAt
@@ -1391,8 +1401,22 @@ export function createAgentMethods(
      *  moved before the replacement lands leaves the guarded write unmatched. */
     const counter = await Agent.findOne(
       { _id: agentAfterWrite._id },
-      { favoriteCount: 1, favoriteRaisedAt: 1 },
+      {
+        favoriteCount: 1,
+        favoriteRaisedAt: 1,
+        usageScore: 1,
+        recentUsers: 1,
+        recentConversations: 1,
+        lastUsedAt: 1,
+        usageRefreshedAt: 1,
+      },
     ).lean();
+    const {
+      _id: _read,
+      favoriteCount: _count,
+      favoriteRaisedAt: _raised,
+      ...usage
+    } = counter ?? {};
     const restored = await Agent.replaceOne(
       {
         _id: agentAfterWrite._id,
@@ -1406,6 +1430,7 @@ export function createAgentMethods(
       },
       {
         ...originalAgent,
+        ...usage,
         ...(counter?.favoriteCount == null ? {} : { favoriteCount: counter.favoriteCount }),
         ...(counter?.favoriteRaisedAt == null
           ? {}
@@ -1453,6 +1478,7 @@ export function createAgentMethods(
       ...agentData,
       /** A new agent has no favourites; the schema has no default, so a counter is only ever written on purpose. */
       favoriteCount: 0,
+      usageScore: 0,
       versions: [
         {
           ...versionData,
@@ -1481,9 +1507,11 @@ export function createAgentMethods(
       mongoose,
       codeEnvironmentReferences(agentData),
       async () => {
-        const { favoriteCount: _counter, ...created } = (
-          await Agent.create(initialAgentData)
-        ).toObject() as IAgent;
+        const {
+          favoriteCount: _counter,
+          usageScore: _score,
+          ...created
+        } = (await Agent.create(initialAgentData)).toObject() as IAgent;
         return created as IAgent;
       },
       async (createdAgent) => {
@@ -3060,13 +3088,29 @@ export function createAgentMethods(
        `favoriteCount` for popular once every agent in scope carries one. The count is
        unselected by default, and the cursor needs the last row's value of it. */
     const { field: dateField, direction: dir, tieBreakDirection } = AGENT_SORT_CONFIG[sort];
-    const listProjection = sort === 'popular' ? { ...projection, favoriteCount: 1 } : projection;
+    const listProjection =
+      sort === 'popular' || sort === 'trending' ? { ...projection, [dateField]: 1 } : projection;
     /* Taken before any read, so a rise that lands while this page is read is never older than
        the cursor this page hands out. */
     const readAt = Date.now();
 
     let finalQuery: Record<string, unknown> = baseQuery;
     const decodedCursor = readCursor();
+    if (sort === 'trending') {
+      await Agent.updateMany(
+        { usageScore: { $exists: false } },
+        { $set: { usageScore: 0 } },
+        { timestamps: false },
+      );
+      if (
+        decodedCursor?.readAt != null &&
+        (await Agent.exists({
+          $and: [baseQuery, { usageRefreshedAt: { $gt: new Date(decodedCursor.readAt) } }],
+        })) != null
+      ) {
+        throw new AgentSortCursorError('ordering-mismatch');
+      }
+    }
     if (decodedCursor) {
       const cursorCondition = buildAgentSortCursorCondition(
         sort,
@@ -3133,11 +3177,10 @@ export function createAgentMethods(
 
     let nextCursor: string | null = null;
     if (isPaginated && hasMore && data.length > 0 && normalizedLimit) {
-      nextCursor = encodeAgentSortCursor(
-        sort,
-        agents[normalizedLimit - 1],
-        sort === 'popular' ? readAt : undefined,
-      );
+      const last = agents[normalizedLimit - 1];
+      nextCursor = READ_STAMPED_SORTS.has(sort)
+        ? encodeAgentSortCursor(sort, last, readAt)
+        : encodeAgentSortCursor(sort, last);
     }
 
     return buildEnvelope(data, hasMore, nextCursor);

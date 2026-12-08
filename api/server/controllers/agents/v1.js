@@ -54,6 +54,7 @@ const {
   marketplaceMineFilter,
   resolveMarketplaceListQuery,
   mapMarketplaceListError,
+  refreshMarketplaceTrending,
   checkInstructionsPromptWrite,
   applyInstructionsPromptUnset,
   instructionsContentForScan,
@@ -1734,9 +1735,9 @@ const deleteAgentHandler = async (req, res) => {
  * @param {object} req - Express Request
  * @param {object} req.query - Request query
  * @param {string} [req.query.user] - The user ID of the agent's author.
- * @param {string} [req.query.sort] - One of 'newest' | 'oldest' | 'popular' | 'author'.
+ * @param {string} [req.query.sort] - One of 'newest' | 'oldest' | 'popular' | 'trending' | 'author'.
  *   Invalid, repeated and missing values leave the order unset, so the endpoint keeps
- *   serving its most-recently-edited order; the marketplace asks for 'newest' explicitly.
+ *   serving its most-recently-edited order; the marketplace asks for its order explicitly.
  * @param {string} [req.query.mine] - '1' to restrict results to agents authored by the
  *   caller; any other value is ignored.
  * @returns {Promise<AgentListResponse>} 200 - success response - application/json
@@ -1747,6 +1748,13 @@ const getListAgentsHandler = async (req, res) => {
     const { category, search, limit = 100, cursor, promoted } = req.query;
     const listQuery = resolveMarketplaceListQuery(req.query);
     const sortMode = listQuery.sort;
+    void refreshMarketplaceTrending({
+      sort: sortMode,
+      config: req.config?.interfaceConfig?.marketplace,
+      acquireResourceLock: db.acquireResourceLock,
+      releaseResourceLock: db.releaseResourceLock,
+      refreshAgentUsage: db.refreshAgentUsage,
+    });
     let requiredPermission = req.query.requiredPermission;
     if (typeof requiredPermission === 'string') {
       requiredPermission = parseInt(requiredPermission, 10);

@@ -47,6 +47,10 @@ import {
   eReasoningParameterFormatSchema,
   eReasoningResponseKeySchema,
 } from './schemas';
+import {
+  MARKETPLACE_TRENDING_WINDOW_DAYS,
+  MARKETPLACE_TRENDING_REFRESH_MINUTES,
+} from './types/agents';
 import { runGrantResourceBindingSchema } from './types/runGrant';
 import { connectionKinds } from './types/connections';
 import { partialWithoutDefaults } from './zod';
@@ -3694,6 +3698,17 @@ export type TResolvedInsightsConfig = {
   failureLimit: number;
 };
 
+export type TResolvedMarketplaceTrending = { windowDays: number; refreshMinutes: number };
+
+export function resolveMarketplaceTrending(
+  config?: { trending?: { windowDays?: number; refreshMinutes?: number } } | null,
+): TResolvedMarketplaceTrending {
+  return {
+    windowDays: config?.trending?.windowDays ?? MARKETPLACE_TRENDING_WINDOW_DAYS,
+    refreshMinutes: config?.trending?.refreshMinutes ?? MARKETPLACE_TRENDING_REFRESH_MINUTES,
+  };
+}
+
 export function resolveInsightsConfig(
   config?: TInsightsConfig | null,
   legacyEnabled = false,
@@ -4041,6 +4056,14 @@ export const interfaceSchema = z
          *  marketplace request; the count is also how many automatic attempts there are.
          *  An empty array leaves only the manual Retry. Omit for LibreChat's sequence. */
         retryDelaysMs: z.array(z.number().int().min(0).max(600_000)).max(20).optional(),
+        defaultSort: z.enum(['newest', 'oldest', 'popular', 'trending', 'author']).optional(),
+        trending: z
+          .object({
+            windowDays: z.number().int().min(1).max(90).optional(),
+            refreshMinutes: z.number().int().min(5).max(1440).optional(),
+          })
+          .strict()
+          .optional(),
       })
       .optional(),
     fileSearch: z.boolean().optional(),

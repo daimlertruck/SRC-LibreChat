@@ -218,6 +218,11 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       type: Date,
       select: false,
     },
+    usageScore: { type: Number, select: false },
+    recentUsers: { type: Number, select: false },
+    recentConversations: { type: Number, select: false },
+    lastUsedAt: { type: Date, select: false },
+    usageRefreshedAt: { type: Date, select: false },
     tenantId: {
       type: String,
       index: true,
@@ -238,6 +243,8 @@ agentSchema.index({ tenantId: 1, createdAt: -1, _id: 1 });
 // Serves the popular sort: favourite count descending, `_id` ascending within a count.
 agentSchema.index({ favoriteCount: -1, _id: 1 });
 agentSchema.index({ tenantId: 1, favoriteCount: -1, _id: 1 });
+agentSchema.index({ usageScore: -1, _id: 1 });
+agentSchema.index({ tenantId: 1, usageScore: -1, _id: 1 });
 // Only agents that were ever favourited carry the field, so the index stays small.
 agentSchema.index(
   { favoriteRaisedAt: 1 },

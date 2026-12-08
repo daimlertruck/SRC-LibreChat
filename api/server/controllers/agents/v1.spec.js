@@ -3655,6 +3655,34 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       listSpy.mockRestore();
     });
 
+    test('re-scores usage behind a trending list only', async () => {
+      const refreshSpy = jest.spyOn(db, 'refreshAgentUsage');
+      const refreshed = new Promise((resolve) =>
+        refreshSpy.mockImplementation(async (options) => {
+          resolve(options);
+          return { ranked: 0 };
+        }),
+      );
+      findAccessibleResources.mockResolvedValue([agentA1._id]);
+      findPubliclyAccessibleResources.mockResolvedValue([]);
+
+      try {
+        mockReq.query = { sort: 'newest' };
+        await getListAgentsHandler(mockReq, mockRes);
+        expect(refreshSpy).not.toHaveBeenCalled();
+
+        mockReq.query = { sort: 'trending' };
+        mockReq.config = { interfaceConfig: { marketplace: { trending: { windowDays: 14 } } } };
+        await getListAgentsHandler(mockReq, mockRes);
+
+        expect(await refreshed).toEqual({ windowDays: 14 });
+        expect(mockRes.json.mock.calls[1][0].data.map((agent) => agent.id)).toEqual([agentA1.id]);
+      } finally {
+        refreshSpy.mockRestore();
+        await mongoose.models.ResourceLock.deleteMany({});
+      }
+    });
+
     test('lets a manage:agents role discover unshared agents by search', async () => {
       await db.grantCapability({
         principalType: PrincipalType.ROLE,

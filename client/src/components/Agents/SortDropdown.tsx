@@ -15,10 +15,11 @@ export const SORT_OPTIONS: Array<{ value: t.AgentSortOption; labelKey: Translati
   { value: 'newest', labelKey: 'com_agents_sort_newest' },
   { value: 'oldest', labelKey: 'com_agents_sort_oldest' },
   { value: 'popular', labelKey: 'com_agents_sort_popular' },
+  { value: 'trending', labelKey: 'com_agents_sort_trending' },
   { value: 'author', labelKey: 'com_agents_sort_author' },
 ];
 
-export const DEFAULT_SORT_OPTION: t.AgentSortOption = 'newest';
+export const DEFAULT_SORT_OPTION: t.AgentSortOption = 'trending';
 
 interface SortDropdownProps {
   value: t.AgentSortOption;

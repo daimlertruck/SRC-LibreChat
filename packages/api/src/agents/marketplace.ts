@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { logger, scopedCacheKey } from '@librechat/data-schemas';
+import { resolveMarketplaceTrending } from 'librechat-data-provider';
+import type { ResourceLockAcquireData, ResourceLockReleaseData } from '@librechat/data-schemas';
 import type { AgentSortOption } from 'librechat-data-provider';
 
 /**
@@ -9,6 +13,7 @@ export const AGENT_SORT_OPTIONS: readonly AgentSortOption[] = [
   'newest',
   'oldest',
   'popular',
+  'trending',
   'author',
 ];
 
@@ -28,7 +33,7 @@ export interface MarketplaceListSelection {
    * is not the same as `'newest'`: `GET /api/agents` also serves the agent selector, the
    * mention menu and the schedule pickers, which ask for no mode and have always been
    * answered in most-recently-edited order. Leaving it undefined keeps that order theirs
-   * and makes the marketplace request its creation order explicitly.
+   * and makes the marketplace request its own order explicitly.
    */
   sort?: AgentSortOption;
   /** True only for `?mine=1`. */
@@ -80,4 +85,44 @@ export function mapMarketplaceListError(error: unknown): MarketplaceListErrorRes
   return code === AGENT_SORT_CURSOR_ERROR_CODE
     ? { status: 409, body: { error: 'cursor_ordering_mismatch' } }
     : undefined;
+}
+
+export const MARKETPLACE_TRENDING_LOCK_KEY = 'marketplace:trending';
+
+export interface MarketplaceTrendingRefresh {
+  sort?: AgentSortOption;
+  config?: Parameters<typeof resolveMarketplaceTrending>[0];
+  acquireResourceLock: (data: ResourceLockAcquireData) => Promise<boolean>;
+  releaseResourceLock: (data: ResourceLockReleaseData) => Promise<boolean>;
+  refreshAgentUsage: (options: { windowDays: number }) => Promise<unknown>;
+}
+
+export async function refreshMarketplaceTrending({
+  sort,
+  config,
+  acquireResourceLock,
+  releaseResourceLock,
+  refreshAgentUsage,
+}: MarketplaceTrendingRefresh): Promise<boolean> {
+  if (sort !== 'trending') {
+    return false;
+  }
+  const { windowDays, refreshMinutes } = resolveMarketplaceTrending(config);
+  const lock = { key: scopedCacheKey(MARKETPLACE_TRENDING_LOCK_KEY), ownerId: randomUUID() };
+  try {
+    if (!(await acquireResourceLock({ ...lock, ttlMs: refreshMinutes * 60_000 }))) {
+      return false;
+    }
+  } catch (error) {
+    logger.warn('[marketplace] Trending refresh lease unavailable', error);
+    return false;
+  }
+  try {
+    await refreshAgentUsage({ windowDays });
+    return true;
+  } catch (error) {
+    logger.error('[marketplace] Trending refresh failed', error);
+    await releaseResourceLock(lock).catch(() => false);
+    return false;
+  }
 }

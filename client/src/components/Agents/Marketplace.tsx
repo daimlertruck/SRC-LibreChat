@@ -31,15 +31,16 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
   const isSmallScreen = useDrawerViewport();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const searchQuery = searchParams.get('q') || '';
+  const { data: config } = useGetStartupConfig();
+  const defaultSort = config?.interface?.marketplace?.defaultSort ?? DEFAULT_SORT_OPTION;
   const sort = useMemo<t.AgentSortOption>(() => {
     const value = searchParams.get('sort');
     return SORT_OPTIONS.some((option) => option.value === value)
       ? (value as t.AgentSortOption)
-      : DEFAULT_SORT_OPTION;
-  }, [searchParams]);
+      : defaultSort;
+  }, [searchParams, defaultSort]);
   const mine: 0 | 1 = searchParams.get('mine') === '1' ? 1 : 0;
 
-  const { data: config } = useGetStartupConfig();
   useDocumentTitle(
     `${localize('com_agents_marketplace')} | ${config?.appTitle || DEFAULT_APP_TITLE}`,
   );
@@ -87,7 +88,7 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
 
   const handleSortChange = (value: t.AgentSortOption) => {
     const params = new URLSearchParams(searchParams);
-    if (value === DEFAULT_SORT_OPTION) {
+    if (value === defaultSort) {
       params.delete('sort');
     } else {
       params.set('sort', value);

@@ -33,6 +33,7 @@ import {
   traceViewerDefaults,
   resolveTraceViewerConfig,
   outboundTimeoutsSchema,
+  resolveMarketplaceTrending,
 } from '../src/config';
 import {
   tModelSpecPresetSchema,
@@ -2342,6 +2343,40 @@ describe('interface.traceViewer', () => {
       requestsPerMinute: traceViewerDefaults.requestsPerMinute,
       requestTimeoutMs: traceViewerDefaults.requestTimeoutMs,
     });
+  });
+});
+
+describe('interface.marketplace ordering', () => {
+  it('leaves the opening order and trending settings unset unless configured', () => {
+    const { marketplace } = interfaceSchema.parse({ marketplace: { use: true } });
+    expect(marketplace).toEqual({ use: true });
+    expect(resolveMarketplaceTrending(marketplace)).toEqual({ windowDays: 7, refreshMinutes: 60 });
+  });
+
+  it('accepts trending as the opening order with its own window and refresh', () => {
+    const { marketplace } = interfaceSchema.parse({
+      marketplace: { defaultSort: 'trending', trending: { windowDays: 30, refreshMinutes: 15 } },
+    });
+    expect(marketplace?.defaultSort).toBe('trending');
+    expect(resolveMarketplaceTrending(marketplace)).toEqual({ windowDays: 30, refreshMinutes: 15 });
+    expect(resolveMarketplaceTrending({ trending: { windowDays: 3 } })).toEqual({
+      windowDays: 3,
+      refreshMinutes: 60,
+    });
+  });
+
+  it('rejects unknown orders, out-of-range values and unknown trending keys', () => {
+    for (const marketplace of [
+      { defaultSort: 'relevance' },
+      { trending: { windowDays: 0 } },
+      { trending: { windowDays: 91 } },
+      { trending: { windowDays: 1.5 } },
+      { trending: { refreshMinutes: 4 } },
+      { trending: { refreshMinutes: 1441 } },
+      { trending: { weights: { users: 2 } } },
+    ]) {
+      expect(interfaceSchema.safeParse({ marketplace }).success).toBe(false);
+    }
   });
 });
 

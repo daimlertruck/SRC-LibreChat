@@ -75,5 +75,10 @@ export interface IAgent extends Omit<Document, 'model'> {
   favoriteCount?: number;
   /** When the counter last rose; unselected, and never returned. */
   favoriteRaisedAt?: Date;
+  usageScore?: number;
+  recentUsers?: number;
+  recentConversations?: number;
+  lastUsedAt?: Date;
+  usageRefreshedAt?: Date;
   tenantId?: string;
 }

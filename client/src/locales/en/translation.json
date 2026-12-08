@@ -608,6 +608,7 @@
   "com_agents_sort_newest": "Newest first",
   "com_agents_sort_oldest": "Oldest first",
   "com_agents_sort_popular": "Popular",
+  "com_agents_sort_trending": "Trending",
   "com_agents_start_chat": "Start Chat",
   "com_agents_starters_heading": "Try a conversation starter",
   "com_agents_starters_hint": "Choose a prompt to open a new chat. You can edit it before sending.",

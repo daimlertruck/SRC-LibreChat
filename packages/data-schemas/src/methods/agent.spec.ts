@@ -4013,6 +4013,63 @@ describe('Agent Methods', () => {
         reserveSpy.mockRestore();
       },
     );
+    test('keeps the usage ranking when a lost machine reference rolls an update back', async () => {
+      const id = `agent_${uuidv4()}`;
+      const environmentId = `environment_${uuidv4()}`;
+      const author = new mongoose.Types.ObjectId();
+      await createAgent({ id, name: 'Before', author, model: 'test', provider: 'test' });
+      const usage = {
+        usageScore: 2_000_001,
+        recentUsers: 2,
+        recentConversations: 1,
+        lastUsedAt: new Date('2026-01-02T00:00:00Z'),
+        usageRefreshedAt: new Date('2026-01-03T00:00:00Z'),
+      };
+      await Agent.collection.updateOne({ id }, { $set: usage });
+      await mongoose.models.CodeEnvironment.create({
+        environmentId,
+        name: 'Removed during the write',
+        type: 'attached',
+        baseURL: 'https://code.example.com',
+        controlPlaneId: 'shared-code-api',
+        createdBy: author,
+      });
+      const write = Agent.findOneAndUpdate.bind(Agent);
+      const writeSpy = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementationOnce(
+        (...args: Parameters<typeof Agent.findOneAndUpdate>) =>
+          ({
+            lean: async () => {
+              await mongoose.models.CodeEnvironment.updateOne(
+                { environmentId },
+                { $set: { deletionStartedAt: new Date() } },
+              );
+              await new Promise((resolve) => setTimeout(resolve, 50));
+              return await write(...args).lean();
+            },
+          }) as ReturnType<typeof Agent.findOneAndUpdate>,
+      );
+      const interval = global.setInterval;
+      const intervalSpy = jest
+        .spyOn(global, 'setInterval')
+        .mockImplementation(((callback: () => void) =>
+          interval(callback, 5)) as typeof setInterval);
+
+      try {
+        await expect(
+          updateAgent({ id }, { name: 'After', code_environment_id: environmentId }),
+        ).rejects.toMatchObject({ name: 'CodeEnvironmentReferenceError' });
+      } finally {
+        intervalSpy.mockRestore();
+        writeSpy.mockRestore();
+      }
+
+      const stored = await Agent.findOne({ id })
+        .select('+usageScore +recentUsers +recentConversations +lastUsedAt +usageRefreshedAt')
+        .lean();
+      expect(stored).toMatchObject({ name: 'Before', ...usage });
+      expect(stored).not.toHaveProperty('code_environment_id');
+    });
+
     test('rejects additional machine references on create, update and version restore during removal', async () => {
       const author = new mongoose.Types.ObjectId();
       const environmentId = `environment_${uuidv4()}`;

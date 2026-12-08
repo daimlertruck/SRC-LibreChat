@@ -1333,7 +1333,10 @@ export type AgentUpdateParams = {
  * order `GET /api/agents` has always served, which the agent selector and the mention menu
  * rely on and which is not a marketplace mode.
  */
-export type AgentSortOption = 'newest' | 'oldest' | 'popular' | 'author';
+export type AgentSortOption = 'newest' | 'oldest' | 'popular' | 'trending' | 'author';
+
+export const MARKETPLACE_TRENDING_WINDOW_DAYS = 7;
+export const MARKETPLACE_TRENDING_REFRESH_MINUTES = 60;
 
 export type AgentListParams = {
   limit?: number;

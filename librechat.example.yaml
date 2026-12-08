@@ -451,6 +451,13 @@ interface:
     roles: true
   marketplace:
     use: false
+    # Order the Marketplace opens in: trending (default), newest, oldest, popular or author.
+    # defaultSort: trending
+    # Trending ranks agents by how many people used them recently, then by the chats they
+    # started. Scores are refreshed in the background when someone asks for that order.
+    # trending:
+    #   windowDays: 7 # Days of use that count (1-90)
+    #   refreshMinutes: 60 # Shortest gap between two refreshes (5-1440)
   fileCitations: true
   # Show the thumbs up/thumbs down feedback buttons on responses (default: true)
   feedback: true

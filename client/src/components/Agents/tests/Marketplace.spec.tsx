@@ -26,6 +26,7 @@ const mockLocalize = jest.fn(
       com_agents_sort_newest: 'Newest first',
       com_agents_sort_oldest: 'Oldest first',
       com_agents_sort_popular: 'Popular',
+      com_agents_sort_trending: 'Trending',
       com_agents_sort_author: 'By creator name',
       com_agents_top_picks: 'Top Picks',
       com_agents_recommended: 'Our recommended agents',
@@ -53,6 +54,7 @@ const mockLocalize = jest.fn(
 );
 
 let mockAppTitle: string | undefined;
+let mockDefaultSort: t.AgentSortOption | null = null;
 let mockHasAccess = true;
 
 jest.mock('~/hooks', () => ({
@@ -64,7 +66,12 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: { appTitle: mockAppTitle } }),
+  useGetStartupConfig: () => ({
+    data: {
+      appTitle: mockAppTitle,
+      interface: { marketplace: mockDefaultSort ? { defaultSort: mockDefaultSort } : {} },
+    },
+  }),
   useGetEndpointsQuery: jest.fn(() => ({ data: {} })),
   useGetAgentCategoriesQuery: jest.fn(() => ({ data: mockCategories, isLoading: false })),
 }));
@@ -169,6 +176,7 @@ const currentUrl = () => screen.getByTestId('location').textContent;
 describe('Marketplace controls and agent results', () => {
   beforeEach(() => {
     mockAppTitle = undefined;
+    mockDefaultSort = null;
     mockHasAccess = true;
     marketplace.mockReset();
   });
@@ -227,6 +235,42 @@ describe('Marketplace controls and agent results', () => {
       expect(currentUrl()).toBe('/agents/all?q=invoice&sort=popular');
     });
   });
+  it('opens on the trending order and keeps it out of the link', async () => {
+    renderMarketplace('/agents/all');
+    await screen.findByRole('list');
+
+    expect(screen.getByRole('combobox')).toHaveTextContent('Trending');
+    expect(marketplace).toHaveBeenCalledWith(expect.objectContaining({ sort: 'trending' }));
+
+    fireEvent.click(screen.getByRole('combobox'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Newest first' }));
+    await waitFor(() => expect(currentUrl()).toBe('/agents/all?sort=newest'));
+    await waitFor(() =>
+      expect(marketplace).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'newest' })),
+    );
+
+    fireEvent.click(screen.getByRole('combobox'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Trending' }));
+    await waitFor(() => expect(currentUrl()).toBe('/agents/all'));
+  });
+
+  it('opens on the configured default sort instead', async () => {
+    mockDefaultSort = 'newest';
+    renderMarketplace('/agents/all');
+    await screen.findByRole('list');
+
+    expect(screen.getByRole('combobox')).toHaveTextContent('Newest first');
+    expect(marketplace).toHaveBeenCalledWith(expect.objectContaining({ sort: 'newest' }));
+
+    fireEvent.click(screen.getByRole('combobox'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Trending' }));
+    await waitFor(() => expect(currentUrl()).toBe('/agents/all?sort=trending'));
+
+    fireEvent.click(screen.getByRole('combobox'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Newest first' }));
+    await waitFor(() => expect(currentUrl()).toBe('/agents/all'));
+  });
+
   it('applies rapid category changes immediately without locking the filters', async () => {
     renderMarketplace('/agents/all');
     await screen.findByRole('list');
@@ -315,7 +359,7 @@ describe('Marketplace controls and agent results', () => {
     );
     expect(screen.getByRole('combobox')).toHaveTextContent('Popular');
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-    expect(screen.getByRole('combobox')).toHaveTextContent('Newest first');
+    expect(screen.getByRole('combobox')).toHaveTextContent('Trending');
     fireEvent.click(screen.getByRole('button', { name: 'Forward' }));
     fireEvent.click(screen.getByRole('button', { name: 'Forward' }));
     expect(screen.getByRole('button', { name: 'My agents' })).toHaveAttribute(

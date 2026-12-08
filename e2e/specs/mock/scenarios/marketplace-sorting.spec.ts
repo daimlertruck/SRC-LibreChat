@@ -372,9 +372,9 @@ test.describe('marketplace sorting', () => {
     /* Not re-sorted under the reader: the open list keeps its order until it is shown again. */
     expect(await renderedOrder()).toEqual(initial);
 
-    /* Newest is the default, so choosing it drops `sort` from the URL. */
+    /* Trending is the default, so choosing Newest names it in the URL. */
     await chooseSort('Newest first');
-    await expect(page).not.toHaveURL(/sort=popular/);
+    await expect(page).toHaveURL(/sort=newest/);
     await expect.poll(renderedOrder, { timeout: 30000 }).toHaveLength(2);
     await chooseSort('Popular');
     await expect(page).toHaveURL(/sort=popular/);
@@ -517,7 +517,7 @@ test.describe('marketplace sorting', () => {
        menu get, and the order an unusable `?sort=` has to keep serving. */
     const paths = [
       `/api/agents?search=${search}&limit=10`,
-      `/api/agents?search=${search}&sort=trending&limit=10`,
+      `/api/agents?search=${search}&sort=relevance&limit=10`,
       `/api/agents?search=${search}&sort=&limit=10`,
       `/api/agents?search=${search}&sort=popular&sort=author&limit=10`,
     ];
@@ -532,7 +532,7 @@ test.describe('marketplace sorting', () => {
       expect(result.body.data.map((row) => row.id)).toEqual(expectedIds);
     }
 
-    await page.goto(`/agents/all?sort=trending&q=${search}`, { timeout: 10000 });
+    await page.goto(`/agents/all?sort=relevance&q=${search}`, { timeout: 10000 });
     await expect(page.getByRole('heading', { name: first.name!, exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: second.name!, exact: true })).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
