@@ -144,6 +144,8 @@
     "b:balance": "bun config/add-balance.js",
     "b:list-balances": "bun config/list-balances.js",
     "reset-terms": "node config/reset-terms.js",
+    "deploy:roles": "node config/deploy-roles.js",
+    "deploy:roles:dry-run": "node config/deploy-roles.js --dry-run",
     "migrate:mcp-reservations": "node config/migrate-mcp-reservations.js",
     "migrate:mcp-reservations:dry-run": "node config/migrate-mcp-reservations.js --dry-run",
     "migrate:tenant-indexes": "node config/migrate-tenant-indexes.js",

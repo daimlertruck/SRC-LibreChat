@@ -26,9 +26,9 @@ import type {
 import type { FilterQuery, Types } from 'mongoose';
 import type { Response } from 'express';
 import type { z } from 'zod';
+import type { AdminAuditSource, RecordAuditEntry } from './audit';
 import type { CapabilityUser } from '~/middleware/capabilities';
 import type { ServerRequest } from '~/types/http';
-import type { RecordAuditEntry } from './audit';
 import type { CascadeStep } from './cascade';
 import { createAdminAuditEmitter, diffRolePermissions, configTarget } from './audit';
 import { cascadeStep, runCascade, invalidatingConfigStore } from './cascade';
@@ -64,7 +64,7 @@ function hasOwnConfigProfile(roleName: string): boolean {
   return roleName !== BASE_CONFIG_PRINCIPAL_ID;
 }
 
-function validateNameParam(name: string): string | null {
+function validateNameParam(name: unknown): string | null {
   if (!name || typeof name !== 'string') {
     return 'name parameter is required';
   }
@@ -332,6 +332,19 @@ type RoleRenameResult =
   | { ok: true; role: IRole; moved: RoleDependentsMoved }
   | { ok: false; code: 'ROLE_NOT_FOUND' | 'ROLE_CONFIG_CONFLICT' | 'ROLE_RENAME_FAILED' };
 
+function roleFailureResponse(res: Response, error: RoleServiceError): Response {
+  if (error.code === 'ROLE_NOT_FOUND') {
+    return res.status(404).json({ error: error.message });
+  }
+  if (error.code === 'ROLE_EXISTS') {
+    return res.status(409).json({ error: error.message });
+  }
+  if (error.code === 'ROLE_NAME_RESERVED') {
+    return res.status(400).json({ error: error.message, code: error.code });
+  }
+  return res.status(400).json({ error: error.message });
+}
+
 function renameFailureResponse(
   res: Response,
   code: Extract<RoleRenameResult, { ok: false }>['code'],
@@ -352,6 +365,211 @@ function renameFailureResponse(
   });
 }
 
+export type RoleServiceError = {
+  code:
+    | 'ROLE_NAME_INVALID'
+    | 'ROLE_NAME_RESERVED'
+    | 'ROLE_DESCRIPTION_INVALID'
+    | 'ROLE_PERMISSIONS_INVALID'
+    | 'ROLE_EXISTS'
+    | 'ROLE_NOT_FOUND';
+  message: string;
+};
+
+export type RoleServiceResult =
+  | { ok: true; role: IRole; changed: boolean }
+  | { ok: false; error: RoleServiceError };
+
+export type AdminRolesServiceDeps = Pick<
+  AdminRolesDeps,
+  | 'getRoleByName'
+  | 'createRoleByName'
+  | 'updateRoleByName'
+  | 'updateAccessPermissions'
+  | 'recordAuditEntry'
+  | 'auditFailClosed'
+>;
+
+export interface RoleInput {
+  name?: unknown;
+  description?: unknown;
+  permissions?: unknown;
+}
+
+export interface AdminRolesService {
+  validate: (input: RoleInput, create: boolean) => RoleServiceError | null;
+  createRole: (input: RoleInput, source: AdminAuditSource) => Promise<RoleServiceResult>;
+  updateDescription: (
+    name: string,
+    description: unknown,
+    source: AdminAuditSource,
+  ) => Promise<RoleServiceResult>;
+  setPermissions: (
+    name: string,
+    permissions: unknown,
+    source: AdminAuditSource,
+  ) => Promise<RoleServiceResult>;
+}
+
+const roleNotFound: RoleServiceResult = {
+  ok: false,
+  error: { code: 'ROLE_NOT_FOUND', message: 'Role not found' },
+};
+
+function validateRoleInput(
+  { name, description, permissions }: RoleInput,
+  create: boolean,
+): RoleServiceError | null {
+  if (create) {
+    const nameError = validateRoleName(name, true);
+    if (nameError) {
+      return { code: nameError.code ?? 'ROLE_NAME_INVALID', message: nameError.error };
+    }
+  } else {
+    const paramError = validateNameParam(name);
+    if (paramError) {
+      return { code: 'ROLE_NAME_INVALID', message: paramError };
+    }
+  }
+  const descError = validateDescription(description);
+  if (descError) {
+    return { code: 'ROLE_DESCRIPTION_INVALID', message: descError };
+  }
+  if (create && (permissions === null || !isPermissionMap(permissions ?? {}))) {
+    return { code: 'ROLE_PERMISSIONS_INVALID', message: 'permissions must be an object' };
+  }
+  return null;
+}
+
+function isPermissionMap(value: unknown): value is Record<string, Record<string, boolean>> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function createAdminRolesService(deps: AdminRolesServiceDeps): AdminRolesService {
+  const {
+    getRoleByName,
+    createRoleByName,
+    updateRoleByName,
+    updateAccessPermissions,
+    recordAuditEntry,
+    auditFailClosed,
+  } = deps;
+  const emitAudit = createAdminAuditEmitter({
+    recordAuditEntry,
+    failClosed: auditFailClosed,
+    logPrefix: '[adminRoles]',
+  });
+
+  async function createRole(
+    input: RoleInput,
+    source: AdminAuditSource,
+  ): Promise<RoleServiceResult> {
+    const invalid = validateRoleInput(input, true);
+    if (invalid) {
+      return { ok: false, error: invalid };
+    }
+    const { name, description, permissions } = input;
+    const roleData: Partial<IRole> = {
+      name: (name as string).trim(),
+      permissions: (permissions ?? {}) as IRole['permissions'],
+    };
+    if (typeof description === 'string') {
+      roleData.description = description;
+    }
+    let role: IRole;
+    try {
+      role = await createRoleByName(roleData);
+    } catch (error) {
+      if (error instanceof RoleConflictError) {
+        return { ok: false, error: { code: 'ROLE_EXISTS', message: error.message } };
+      }
+      throw error;
+    }
+    const changes = diffRolePermissions({}, role.permissions);
+    await emitAudit(source, {
+      action: 'role.created',
+      target: roleTarget(role.name),
+      metadata: { permissions: changes.join(', ') || null },
+    });
+    return { ok: true, role, changed: true };
+  }
+
+  async function updateDescription(
+    name: string,
+    description: unknown,
+    source: AdminAuditSource,
+  ): Promise<RoleServiceResult> {
+    const paramError = validateNameParam(name);
+    if (paramError) {
+      return { ok: false, error: { code: 'ROLE_NAME_INVALID', message: paramError } };
+    }
+    const descError = validateDescription(description);
+    if (descError) {
+      return { ok: false, error: { code: 'ROLE_DESCRIPTION_INVALID', message: descError } };
+    }
+    const existing = await getRoleByName(name);
+    if (!existing) {
+      return roleNotFound;
+    }
+    /** A description equal to the stored one is not a change: no write and no audit entry. */
+    if (typeof description !== 'string' || description === existing.description) {
+      return { ok: true, role: existing, changed: false };
+    }
+    const role = await updateRoleByName(name, { description }, roleIdentity(existing));
+    if (!role) {
+      return roleNotFound;
+    }
+    await emitAudit(source, {
+      action: 'role.updated',
+      target: roleTarget(name),
+      metadata: { descriptionChanged: true },
+    });
+    return { ok: true, role, changed: true };
+  }
+
+  /**
+   * The re-fetch via `getRoleByName` after `updateAccessPermissions` reads the role as
+   * stored (`getPartitionRole` reads no cache), so it returns what the update wrote.
+   */
+  async function setPermissions(
+    name: string,
+    permissions: unknown,
+    source: AdminAuditSource,
+  ): Promise<RoleServiceResult> {
+    const paramError = validateNameParam(name);
+    if (paramError) {
+      return { ok: false, error: { code: 'ROLE_NAME_INVALID', message: paramError } };
+    }
+    if (!permissions || !isPermissionMap(permissions)) {
+      return {
+        ok: false,
+        error: { code: 'ROLE_PERMISSIONS_INVALID', message: 'permissions object is required' },
+      };
+    }
+    const existing = await getRoleByName(name);
+    if (!existing) {
+      return roleNotFound;
+    }
+    await updateAccessPermissions(name, permissions, existing);
+    const updated = await getRoleByName(name);
+    if (!updated) {
+      return roleNotFound;
+    }
+    const changes = diffRolePermissions(existing.permissions, updated.permissions);
+    if (changes.length > 0) {
+      await emitAudit(source, {
+        action: 'role.permissions_updated',
+        severity: 'warning',
+        target: roleTarget(name),
+        metadata: { changes: changes.join(', '), changeCount: changes.length },
+      });
+    }
+    return { ok: true, role: updated, changed: changes.length > 0 };
+  }
+
+  return { validate: validateRoleInput, createRole, updateDescription, setPermissions };
+}
+
 export function createAdminRolesHandlers(deps: AdminRolesDeps): {
   listRoles: (req: ServerRequest, res: Response) => Promise<Response>;
   getRole: (req: ServerRequest, res: Response) => Promise<Response>;
@@ -367,9 +585,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     listRoles,
     countRoles,
     getRoleByName,
-    createRoleByName,
     updateRoleByName,
-    updateAccessPermissions,
     deleteRoleByName,
     getRoleForDeletion,
     findUser,
@@ -397,6 +613,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     invalidatePromptGroupAccessContext,
   } = deps;
 
+  const service = createAdminRolesService(deps);
   const emitAudit = createAdminAuditEmitter({
     recordAuditEntry,
     failClosed: auditFailClosed,
@@ -510,40 +727,13 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         description?: string;
         permissions?: IRole['permissions'];
       };
-      const nameError = validateRoleName(name, true);
-      if (nameError) {
-        return res.status(400).json(nameError);
+      const result = await service.createRole({ name, description, permissions }, req);
+      if (!result.ok) {
+        return roleFailureResponse(res, result.error);
       }
-      const descError = validateDescription(description);
-      if (descError) {
-        return res.status(400).json({ error: descError });
-      }
-      if (
-        permissions !== undefined &&
-        (permissions === null || typeof permissions !== 'object' || Array.isArray(permissions))
-      ) {
-        return res.status(400).json({ error: 'permissions must be an object' });
-      }
-      const roleData: Partial<IRole> = {
-        name: (name as string).trim(),
-        permissions: permissions ?? {},
-      };
-      if (description !== undefined) {
-        roleData.description = description;
-      }
-      const role = await createRoleByName(roleData);
-      const changes = diffRolePermissions(undefined, role.permissions);
-      await emitAudit(req, {
-        action: 'role.created',
-        target: roleTarget(role.name),
-        metadata: { permissions: changes.join(', ') || null },
-      });
-      return res.status(201).json({ role });
+      return res.status(201).json({ role: result.role });
     } catch (error) {
       logger.error('[adminRoles] createRole error:', getSafeErrorMetadata(error));
-      if (error instanceof RoleConflictError) {
-        return res.status(409).json({ error: error.message });
-      }
       return res.status(500).json({ error: 'Failed to create role' });
     }
   }
@@ -842,82 +1032,62 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(403).json({ error: 'Cannot use a reserved system role name' });
       }
 
+      if (!isRename) {
+        const result = await service.updateDescription(name, body.description, req);
+        if (!result.ok) {
+          return roleFailureResponse(res, result.error);
+        }
+        return res.status(200).json({ role: result.role });
+      }
+
       const existing = await getRoleByName(name);
       if (!existing) {
         return res.status(404).json({ error: 'Role not found' });
       }
 
-      if (isRename) {
-        const [duplicate, targetProfile] = await Promise.all([
-          getRoleByName(trimmedName),
-          renameConfigPrincipal && findConfigByPrincipal
-            ? findConfigByPrincipal(PrincipalType.ROLE, trimmedName, { includeInactive: true })
-            : null,
-        ]);
-        if (duplicate) {
-          return res.status(409).json({ error: `Role "${trimmedName}" already exists` });
-        }
-        if (targetProfile) {
-          return res.status(409).json({
-            error: `A config profile already exists for role "${trimmedName}"`,
-            code: 'ROLE_CONFIG_CONFLICT',
-          });
-        }
+      const [duplicate, targetProfile] = await Promise.all([
+        getRoleByName(trimmedName),
+        renameConfigPrincipal && findConfigByPrincipal
+          ? findConfigByPrincipal(PrincipalType.ROLE, trimmedName, { includeInactive: true })
+          : null,
+      ]);
+      if (duplicate) {
+        return res.status(409).json({ error: `Role "${trimmedName}" already exists` });
       }
-
-      const updates: Partial<IRole> = {};
-      if (isRename) {
-        updates.name = trimmedName;
-      }
-      /** A description equal to the stored one is not a change: no write and no audit entry. */
-      if (body.description !== undefined && body.description !== existing.description) {
-        updates.description = body.description;
-      }
-
-      if (Object.keys(updates).length === 0) {
-        return res.status(200).json({ role: existing });
-      }
-
-      if (isRename) {
-        const descUpdate =
-          updates.description !== undefined ? { description: updates.description } : undefined;
-        const renamed = await renameRole(
-          existing,
-          name,
-          trimmedName,
-          req.user?.tenantId,
-          req.config?.config?.permissions?.roleRenameLeaseTtlMs,
-          descUpdate,
-        );
-        if (!renamed.ok) {
-          return renameFailureResponse(res, renamed.code, trimmedName);
-        }
-        const { role, moved } = renamed;
-        await emitAudit(req, {
-          action: 'role.updated',
-          target: roleTarget(trimmedName),
-          metadata: {
-            previousName: name,
-            descriptionChanged: descUpdate !== undefined,
-            configMoved: moved.config != null,
-            grantsMoved: moved.grants.length,
-            grantCapabilities: moved.grants.map((grant) => grant.capability).join(',') || null,
-            aclEntriesMoved: moved.aclEntries,
-          },
+      if (targetProfile) {
+        return res.status(409).json({
+          error: `A config profile already exists for role "${trimmedName}"`,
+          code: 'ROLE_CONFIG_CONFLICT',
         });
-        await emitProfileMove(req, name, trimmedName, moved.config);
-        return res.status(200).json({ role });
       }
 
-      const role = await updateRoleByName(name, updates, roleIdentity(existing));
-      if (!role) {
-        return res.status(404).json({ error: 'Role not found' });
+      const descriptionChanged =
+        typeof body.description === 'string' && body.description !== existing.description;
+      const renamed = await renameRole(
+        existing,
+        name,
+        trimmedName,
+        req.user?.tenantId,
+        req.config?.config?.permissions?.roleRenameLeaseTtlMs,
+        descriptionChanged ? { description: body.description } : {},
+      );
+      if (!renamed.ok) {
+        return renameFailureResponse(res, renamed.code, trimmedName);
       }
+      const { role, moved } = renamed;
       await emitAudit(req, {
         action: 'role.updated',
-        target: roleTarget(name),
-        metadata: { descriptionChanged: true },
+        target: roleTarget(trimmedName),
+        metadata: {
+          previousName: name,
+          descriptionChanged,
+          configMoved: moved.config != null,
+          grantsMoved: moved.grants.length,
+          grantCapabilities: moved.grants.map((grant) => grant.capability).join(',') || null,
+          aclEntriesMoved: moved.aclEntries,
+        },
       });
+      await emitProfileMove(req, name, trimmedName, moved.config);
       return res.status(200).json({ role });
     } catch (error) {
       if (error instanceof RoleConflictError) {
@@ -928,45 +1098,17 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     }
   }
 
-  /**
-   * The re-fetch via `getRoleByName` after `updateAccessPermissions` reads the role as
-   * stored (`getPartitionRole` reads no cache), so it returns what the update wrote.
-   */
   async function updateRolePermissionsHandler(req: ServerRequest, res: Response) {
     try {
       const { name } = req.params as RoleNameParams;
-      const paramError = validateNameParam(name);
-      if (paramError) {
-        return res.status(400).json({ error: paramError });
-      }
       const { permissions } = req.body as {
         permissions: Record<string, Record<string, boolean>>;
       };
-
-      if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) {
-        return res.status(400).json({ error: 'permissions object is required' });
+      const result = await service.setPermissions(name, permissions, req);
+      if (!result.ok) {
+        return roleFailureResponse(res, result.error);
       }
-
-      const existing = await getRoleByName(name);
-      if (!existing) {
-        return res.status(404).json({ error: 'Role not found' });
-      }
-
-      await updateAccessPermissions(name, permissions, existing);
-      const updated = await getRoleByName(name);
-      if (!updated) {
-        return res.status(404).json({ error: 'Role not found' });
-      }
-      const changes = diffRolePermissions(existing.permissions, updated.permissions);
-      if (changes.length > 0) {
-        await emitAudit(req, {
-          action: 'role.permissions_updated',
-          severity: 'warning',
-          target: roleTarget(name),
-          metadata: { changes: changes.join(', '), changeCount: changes.length },
-        });
-      }
-      return res.status(200).json({ role: updated });
+      return res.status(200).json({ role: result.role });
     } catch (error) {
       logger.error('[adminRoles] updateRolePermissions error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to update role permissions' });

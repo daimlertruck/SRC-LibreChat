@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import type {
+  AuditContext,
   AuditActorInput,
   RecordAuditEntryInput,
   RecordAuditEntryOptions,
@@ -17,7 +18,16 @@ export type RecordAuditEntry = (
 /** An audit entry minus the parts derived from the request (actor, context). */
 export type AdminAuditEvent = Omit<RecordAuditEntryInput, 'actor' | 'context'>;
 
-export type AdminAuditEmitter = (req: ServerRequest, event: AdminAuditEvent) => Promise<void>;
+export interface AdminCaller {
+  actor: AuditActorInput;
+  tenantId?: string;
+  context?: AuditContext;
+  failClosed?: boolean;
+}
+
+export type AdminAuditSource = ServerRequest | AdminCaller;
+
+export type AdminAuditEmitter = (source: AdminAuditSource, event: AdminAuditEvent) => Promise<void>;
 
 /** Audit target for a principal's override document. Records field paths and
  * sections only: override values can carry secrets. */
@@ -59,6 +69,19 @@ export function getAuditActor(req: ServerRequest): AuditActorInput | null {
   return { type: 'user', id: userId, name: user.name || user.username || user.email || userId };
 }
 
+export function getRequestCaller(req: ServerRequest): AdminCaller | null {
+  const actor = getAuditActor(req);
+  if (!actor) {
+    return null;
+  }
+  return {
+    actor,
+    tenantId: req.user?.tenantId,
+    context: buildAuditContext(req),
+    failClosed: req.auditFailClosed ?? req.config?.config?.audit?.failClosed,
+  };
+}
+
 /**
  * Builds the audit writer shared by the admin handler factories. The caller is
  * the actor and the request supplies forensic context; `tenantId` defaults to
@@ -75,22 +98,22 @@ export function createAdminAuditEmitter(options: {
   logPrefix: string;
 }): AdminAuditEmitter {
   const { recordAuditEntry, failClosed, logPrefix } = options;
-  return async function emitAdminAudit(req, event) {
+  return async function emitAdminAudit(source, event) {
     if (!recordAuditEntry) {
       return;
     }
-    const actor = getAuditActor(req);
-    if (!actor) {
+    const caller = 'actor' in source ? source : getRequestCaller(source);
+    if (!caller) {
       return;
     }
     const input: RecordAuditEntryInput = {
       ...event,
-      actor,
-      context: buildAuditContext(req),
-      tenantId: 'tenantId' in event ? event.tenantId : req.user?.tenantId,
+      actor: caller.actor,
+      context: caller.context,
+      tenantId: 'tenantId' in event ? event.tenantId : caller.tenantId,
     };
     /** Outcome and revocation writers omit the policy to remain best effort. */
-    const required = 'failClosed' in options && resolveAuditPolicy(req, failClosed);
+    const required = 'failClosed' in options && (caller.failClosed ?? failClosed ?? false);
     try {
       if (required) {
         await recordAuditEntry(input, { failClosed: true });

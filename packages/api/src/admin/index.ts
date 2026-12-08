@@ -1,10 +1,19 @@
-export { createAdminConfigHandlers } from './config';
+export {
+  createAdminConfigHandlers,
+  createAdminConfigService,
+  TRUSTED_CONFIG_GRANTS,
+} from './config';
 export { createAdminConfigReadHandlers } from './resolved';
 export { createAdminConfigCatalogHandlers, BUILT_IN_ENDPOINT_ENV } from './catalog';
 export { createAdminLangfuseHandlers } from './langfuse';
 export { createAdminGrantsHandlers } from './grants';
 export { createAdminGroupsHandlers } from './groups';
-export { createAdminRolesHandlers, createRolePermissionsUpdateHandler } from './roles';
+export {
+  createAdminRolesHandlers,
+  createAdminRolesService,
+  createRolePermissionsUpdateHandler,
+} from './roles';
+export { runRoleDeploy } from './deploy';
 export { createAdminSkillsSyncAccess, createAdminSkillsSyncHandlers } from './skills';
 export { createAdminUsersHandlers } from './users';
 export { createAdminAuditLogHandlers } from './auditLog';
@@ -20,14 +29,27 @@ export {
   isAuditFailClosed,
 } from './audit';
 export { resolveConfigSecret, redactConfigSecretMaps } from './secrets';
-export type { AdminConfigDeps } from './config';
+export type {
+  ConfigGrants,
+  ConfigWriter,
+  AdminConfigDeps,
+  ConfigWriteError,
+  ConfigReplaceInput,
+  ConfigReplaceResult,
+  AdminConfigService,
+} from './config';
 export type { AdminConfigReadDeps } from './resolved';
 export type { AdminConfigCatalogDeps, CatalogScopeRequest, CatalogScopeUser } from './catalog';
 export type { AdminLangfuseDeps, LangfuseAdminConfig } from './langfuse';
 export type { AdminGrantsDeps, GrantPrincipalType } from './grants';
 export type { AdminGroupsDeps } from './groups';
 export type {
+  RoleInput,
   AdminRolesDeps,
+  RoleServiceError,
+  AdminRolesService,
+  RoleServiceResult,
+  AdminRolesServiceDeps,
   RolePermissionsUpdateDeps,
   RolePermissionsUpdateConfig,
 } from './roles';
@@ -38,4 +60,10 @@ export type { CascadeStep, CascadeOutcome } from './cascade';
 export type { AdminCodeEnvironmentDeps } from './code';
 export type { AdminDeadLetterDeps } from './dead';
 export type { AdminConnectionDeps } from './connections';
-export type { AdminAuditEmitter, AdminAuditEvent, RecordAuditEntry } from './audit';
+export type {
+  AdminCaller,
+  AdminAuditEvent,
+  AdminAuditSource,
+  RecordAuditEntry,
+  AdminAuditEmitter,
+} from './audit';

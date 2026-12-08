@@ -121,13 +121,13 @@ import type {
 } from '@librechat/data-schemas';
 import type { TCustomConfig } from 'librechat-data-provider';
 import type { Response } from 'express';
+import type { AdminAuditSource, RecordAuditEntry } from './audit';
 import type { CapabilityUser } from '~/middleware/capabilities';
 import type { ConfigReloadReport } from '~/app/invalidation';
 import type { EnvReferencePolicy } from '~/app/allowlist';
 import type { ConfigSecretRename } from './secrets';
 import type { SecretReentryIssue } from './binding';
 import type { ServerRequest } from '~/types/http';
-import type { RecordAuditEntry } from './audit';
 import type { SecretReentry } from './reentry';
 import {
   RENAME_HINT_PATHS,
@@ -953,7 +953,7 @@ export interface AdminConfigDeps {
    * lookup nothing is checked.
    */
   principalExists?: (principalType: PrincipalType, principalId: string) => Promise<boolean>;
-  hasConfigCapability: (
+  hasConfigCapability?: (
     user: CapabilityUser,
     section: ConfigSection | null,
     verb?: 'manage' | 'read',
@@ -1275,6 +1275,143 @@ function sendWrittenConfig(
   });
 }
 
+function sendNoop(
+  res: Response,
+  message: string,
+  stored: ConfigRecord | null,
+  read?: { access: ReadableSections; report: AdminConfigWriteReport },
+): Response {
+  return res.status(200).json({
+    message,
+    revision: stored ? getConfigRevision(stored) : null,
+    ...(read && {
+      config: stored ? toWrittenConfig(stored, read.access) : null,
+      ...read.report,
+    }),
+  });
+}
+
+function sendConflict(res: Response, currentRevision: ConfigRevision | null): Response {
+  return res.status(409).json({
+    error: 'Config was modified by another request',
+    code: 'CONFIG_VERSION_CONFLICT',
+    currentRevision,
+  });
+}
+
+export interface ConfigGrants {
+  manage: () => Promise<boolean>;
+  assign: (principalType: PrincipalType) => Promise<boolean>;
+}
+
+export const TRUSTED_CONFIG_GRANTS: ConfigGrants = {
+  manage: async () => true,
+  assign: async () => true,
+};
+
+export interface ConfigWriter {
+  source: AdminAuditSource;
+  tenantId?: string;
+  grants: ConfigGrants | null;
+}
+
+export interface ConfigReplaceInput {
+  principalType: string;
+  principalId: string;
+  overrides?: unknown;
+  priority?: unknown;
+  expectedRevision?: unknown;
+  renames?: unknown;
+}
+
+export type ConfigWriteError =
+  | { code: 'INVALID_PRINCIPAL_TYPE'; principalType: string }
+  | {
+      code:
+        | 'INVALID_OVERRIDES'
+        | 'INVALID_EXPECTED_REVISION'
+        | 'PROCESS_MCP_CONFIG'
+        | 'LANGFUSE_HEADERS_CONFIG'
+        | 'INVALID_PRIORITY'
+        | 'AUTH_REQUIRED'
+        | 'FORBIDDEN'
+        | 'PRINCIPAL_NOT_FOUND'
+        | 'CONFIG_KEY_NOT_STORABLE';
+    }
+  | { code: 'SECRET_PATH'; message: string }
+  | { code: 'CONFIG_RENAME_INVALID'; reason: string }
+  | { code: 'CONFIG_OVERRIDE_INVALID'; issues: ConfigOverrideIssue[] }
+  | { code: 'CONFIG_SECRET_REENTRY_REQUIRED'; issues: SecretReentryIssue[] }
+  | { code: 'CONFIG_VERSION_CONFLICT'; currentRevision: ConfigRevision | null }
+  | { code: 'CONFIG_PATH_INVALID'; reason: ConfigPathErrorReason }
+  | SecretReentry;
+
+export type ConfigReplaceResult =
+  | {
+      ok: true;
+      written: true;
+      created: boolean;
+      config: ConfigRecord;
+      access: ReadableSections;
+      ignored: AdminConfigIgnoredSecret[];
+      report: AdminConfigWriteReport;
+    }
+  | {
+      ok: true;
+      written: false;
+      message: string;
+      stored: ConfigRecord | null;
+      access: ReadableSections;
+      report: AdminConfigWriteReport;
+    }
+  | { ok: false; error: ConfigWriteError };
+
+export interface AdminConfigService {
+  replaceOverrides: (
+    input: ConfigReplaceInput,
+    writer: ConfigWriter,
+  ) => Promise<ConfigReplaceResult>;
+}
+
+function configWriteFailure(res: Response, error: ConfigWriteError): Response {
+  switch (error.code) {
+    case 'INVALID_PRINCIPAL_TYPE':
+      return invalidPrincipalTypeResponse(res, error.principalType);
+    case 'INVALID_OVERRIDES':
+      return errorResponse(res, 400, error.code, 'overrides must be a plain object');
+    case 'INVALID_EXPECTED_REVISION':
+      return invalidExpectedRevisionResponse(res);
+    case 'PROCESS_MCP_CONFIG':
+      return errorResponse(res, 400, error.code, PROCESS_MCP_CONFIG_ERROR);
+    case 'LANGFUSE_HEADERS_CONFIG':
+      return errorResponse(res, 400, error.code, LANGFUSE_HEADERS_CONFIG_ERROR);
+    case 'INVALID_PRIORITY':
+      return invalidPriorityResponse(res);
+    case 'AUTH_REQUIRED':
+      return authRequiredResponse(res);
+    case 'FORBIDDEN':
+      return forbiddenResponse(res);
+    case 'PRINCIPAL_NOT_FOUND':
+      return principalNotFoundResponse(res);
+    case 'CONFIG_KEY_NOT_STORABLE':
+      return unstorableKeyResponse(res, 'upsertConfigOverrides');
+    case 'SECRET_PATH':
+      return errorResponse(res, 400, error.code, error.message);
+    case 'CONFIG_RENAME_INVALID':
+      return invalidRenameResponse(res, error.reason);
+    case 'CONFIG_OVERRIDE_INVALID':
+      return invalidOverrideResponse(res, error.issues);
+    case 'CONFIG_SECRET_REENTRY_REQUIRED':
+      return secretReentryResponse(res, error.issues);
+    case 'CONFIG_VERSION_CONFLICT':
+      return sendConflict(res, error.currentRevision);
+    case 'CONFIG_PATH_INVALID':
+      return invalidPathResponse(res, error);
+    default:
+      return mcpReentryResponse(res, error);
+  }
+}
+
 /** The write report of a request: the locations it applied, and the parts it skipped. */
 function toWriteReport(
   applied: ReadonlyArray<readonly string[]>,
@@ -1518,7 +1655,7 @@ function invalidExpectedRevisionResponse(res: Response): Response {
 }
 
 /** Reports why a path cannot apply to the stored document, without echoing the path. */
-function invalidPathResponse(res: Response, error: ConfigPathError): Response {
+function invalidPathResponse(res: Response, error: Pick<ConfigPathError, 'reason'>): Response {
   return res.status(400).json({
     error: 'Config path cannot be applied to the stored config',
     code: 'CONFIG_PATH_INVALID',
@@ -2591,7 +2728,7 @@ function getEnteredChangeSecrets(changes: readonly PreparedChange[]): Set<string
 
 // ── Handler factory ──────────────────────────────────────────────────
 
-export function createAdminConfigHandlers(deps: AdminConfigDeps): {
+export interface AdminConfigHandlers {
   listConfigs: (req: ServerRequest, res: Response) => Promise<Response>;
   getConfigMeta: (req: ServerRequest, res: Response) => Promise<Response>;
   getBaseConfig: (req: ServerRequest, res: Response) => Promise<Response>;
@@ -2605,6 +2742,19 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
   toggleConfig: (req: ServerRequest, res: Response) => Promise<Response>;
   updateConfigPriority: (req: ServerRequest, res: Response) => Promise<Response>;
   reloadConfig: (req: ServerRequest, res: Response) => Promise<Response>;
+}
+
+export function createAdminConfigHandlers(deps: AdminConfigDeps): AdminConfigHandlers {
+  return buildAdminConfig(deps).handlers;
+}
+
+export function createAdminConfigService(deps: AdminConfigDeps): AdminConfigService {
+  return buildAdminConfig(deps).service;
+}
+
+function buildAdminConfig(deps: AdminConfigDeps): {
+  handlers: AdminConfigHandlers;
+  service: AdminConfigService;
 } {
   const {
     listAllConfigs,
@@ -2615,7 +2765,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
     toggleConfigActiveTracked,
     setConfigPriority,
     principalExists,
-    hasConfigCapability,
+    hasConfigCapability = async () => false,
     hasAnyConfigReadAccess = async () => false,
     getReadableConfigSections = async (u, sections) => {
       if (await hasConfigCapability(u, null, 'read')) {
@@ -2730,19 +2880,43 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
     expectedRevision: ConfigRevision | undefined,
     report?: { skipped: readonly SkippedPart[]; access: ReadableSections },
   ): Promise<Response> {
-    const stored = await readStoredConfig(principalType, principalId);
-    const revision = stored ? getConfigRevision(stored) : null;
-    if (expectedRevision && expectedRevision !== getExpectedRevision(stored)) {
-      return conflictResponse(res, revision, principalType, principalId);
+    const state = await readNoopState(principalType, principalId, expectedRevision);
+    if (!state.ok) {
+      return conflictResponse(res, state.currentRevision, principalType, principalId);
     }
-    return res.status(200).json({
+    return sendNoop(
+      res,
       message,
-      revision,
-      ...(report && {
-        config: stored ? toWrittenConfig(stored, report.access) : null,
-        ...toWriteReport([], report.skipped),
-      }),
-    });
+      state.stored,
+      report && { access: report.access, report: toWriteReport([], report.skipped) },
+    );
+  }
+
+  async function readNoopState(
+    principalType: PrincipalType,
+    principalId: string,
+    expectedRevision?: ConfigRevision,
+  ): Promise<
+    | { ok: true; stored: ConfigRecord | null }
+    | { ok: false; currentRevision: ConfigRevision | null }
+  > {
+    const stored = await readStoredConfig(principalType, principalId);
+    if (expectedRevision && expectedRevision !== getExpectedRevision(stored)) {
+      return { ok: false, currentRevision: stored ? getConfigRevision(stored) : null };
+    }
+    return { ok: true, stored };
+  }
+
+  async function readCurrentRevision(
+    known: ConfigRevisionConflictError['currentRevision'],
+    principalType: PrincipalType,
+    principalId: string,
+  ): Promise<ConfigRevision | null> {
+    if (typeof known === 'string' || known === null) {
+      return known;
+    }
+    const stored = await readStoredConfig(principalType, principalId);
+    return stored ? getConfigRevision(stored) : null;
   }
 
   async function conflictResponse(
@@ -2751,16 +2925,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
     principalType: PrincipalType,
     principalId: string,
   ): Promise<Response> {
-    let currentRevision = knownRevision;
-    if (currentRevision === undefined) {
-      const stored = await readStoredConfig(principalType, principalId);
-      currentRevision = stored ? getConfigRevision(stored) : null;
-    }
-    return res.status(409).json({
-      error: 'Config was modified by another request',
-      code: 'CONFIG_VERSION_CONFLICT',
-      currentRevision,
-    });
+    return sendConflict(res, await readCurrentRevision(knownRevision, principalType, principalId));
   }
 
   /**
@@ -3409,68 +3574,59 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
   /**
    * PUT /:principalType/:principalId — Replace entire overrides for a principal.
    */
-  async function upsertConfigOverrides(req: ServerRequest, res: Response): Promise<Response> {
+  async function replaceOverrides(
+    input: ConfigReplaceInput,
+    writer: ConfigWriter,
+  ): Promise<ConfigReplaceResult> {
     try {
-      const { principalType, principalId } = req.params as {
-        principalType: string;
-        principalId: string;
-      };
-
+      const { principalType, principalId, overrides } = input;
       if (!validatePrincipalType(principalType)) {
-        return invalidPrincipalTypeResponse(res, principalType);
+        return { ok: false, error: { code: 'INVALID_PRINCIPAL_TYPE', principalType } };
       }
-
-      const { overrides, priority } = req.body as {
-        overrides?: Partial<TCustomConfig>;
-        priority?: number;
-      };
 
       if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) {
-        return errorResponse(res, 400, 'INVALID_OVERRIDES', 'overrides must be a plain object');
+        return { ok: false, error: { code: 'INVALID_OVERRIDES' } };
       }
 
-      const expected = readExpectedRevision(
-        (req.body as { expectedRevision?: unknown }).expectedRevision,
-      );
+      const expected = readExpectedRevision(input.expectedRevision);
       if (!expected.ok) {
-        return invalidExpectedRevisionResponse(res);
+        return { ok: false, error: { code: 'INVALID_EXPECTED_REVISION' } };
       }
 
-      const renames = readRenames((req.body as { renames?: unknown }).renames);
+      const renames = readRenames(input.renames);
       if (!renames.ok) {
-        return invalidRenameResponse(res, renames.reason);
+        return { ok: false, error: { code: 'CONFIG_RENAME_INVALID', reason: renames.reason } };
       }
 
       const rawOverrides = overrides as Record<string, unknown>;
       if (hasProcessMCPServerConfig(rawOverrides.mcpServers)) {
-        return errorResponse(res, 400, 'PROCESS_MCP_CONFIG', PROCESS_MCP_CONFIG_ERROR);
+        return { ok: false, error: { code: 'PROCESS_MCP_CONFIG' } };
       }
 
       if (hasLangfuseHeadersOverride(rawOverrides)) {
-        return errorResponse(res, 400, 'LANGFUSE_HEADERS_CONFIG', LANGFUSE_HEADERS_CONFIG_ERROR);
+        return { ok: false, error: { code: 'LANGFUSE_HEADERS_CONFIG' } };
       }
 
+      const priority = input.priority ?? null;
       if (priority != null && !isValidPriority(priority)) {
-        return invalidPriorityResponse(res);
+        return { ok: false, error: { code: 'INVALID_PRIORITY' } };
       }
 
-      const user = getCapabilityUser(req);
-      if (!user) {
-        return authRequiredResponse(res);
+      const { grants } = writer;
+      if (!grants) {
+        return { ok: false, error: { code: 'AUTH_REQUIRED' } };
       }
 
-      const hasBroadManage = await hasConfigCapability(user, null, 'manage');
+      const hasBroadManage = await grants.manage();
 
       if (principalId === BASE_CONFIG_PRINCIPAL_ID && !hasBroadManage) {
-        return forbiddenResponse(res);
+        return { ok: false, error: { code: 'FORBIDDEN' } };
       }
 
-      const hasAssignConfigs =
-        hasBroadManage ||
-        (await hasCapability(user, `assign:configs:${principalType}` as SystemCapability));
+      const hasAssignConfigs = hasBroadManage || (await grants.assign(principalType));
 
       if (!hasAssignConfigs) {
-        return forbiddenResponse(res);
+        return { ok: false, error: { code: 'FORBIDDEN' } };
       }
 
       /**
@@ -3479,9 +3635,12 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
        */
       const dottedSectionIssues = getDottedSectionIssues(rawOverrides);
       if (dottedSectionIssues.length > 0) {
-        return hasBroadManage
-          ? invalidOverrideResponse(res, dottedSectionIssues)
-          : forbiddenResponse(res);
+        return {
+          ok: false,
+          error: hasBroadManage
+            ? { code: 'CONFIG_OVERRIDE_INVALID', issues: dottedSectionIssues }
+            : { code: 'FORBIDDEN' },
+        };
       }
 
       /** What the API never stores is cut out section by section, and reported as skipped. */
@@ -3509,18 +3668,11 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
 
       if (Object.keys(filteredOverrides).length === 0 && priority == null && !createOnly) {
         logSkippedParts('Stripping', skipped);
-        return noopResponse(
-          res,
-          'No actionable override sections provided',
-          principalType,
-          principalId,
-          expected.value,
-          noopReport,
-        );
+        return readNoop(principalType, principalId, noopReport, expected.value);
       }
 
       if (Object.keys(filteredOverrides).length > 0 && !hasBroadManage) {
-        return forbiddenResponse(res);
+        return { ok: false, error: { code: 'FORBIDDEN' } };
       }
 
       if (priority != null && !hasBroadManage) {
@@ -3554,27 +3706,20 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
 
       const overrideSections = Object.keys(filteredOverrides);
       if (overrideSections.length === 0 && priority == null && !createOnly) {
-        return noopResponse(
-          res,
-          'No actionable override sections provided',
-          principalType,
-          principalId,
-          expected.value,
-          noopReport,
-        );
+        return readNoop(principalType, principalId, noopReport, expected.value);
       }
 
       for (const section of getConfigSecretSections()) {
         const secretInputError = getConfigSecretInputError(section, filteredOverrides[section]);
         if (secretInputError) {
-          return errorResponse(res, 400, 'SECRET_PATH', secretInputError);
+          return { ok: false, error: { code: 'SECRET_PATH', message: secretInputError } };
         }
       }
 
       const envPolicy = getEnvPolicy(baseYaml);
       const envIssues = getEnvReferenceIssues(filteredOverrides, envPolicy);
       if (envIssues.length > 0) {
-        return invalidOverrideResponse(res, envIssues);
+        return { ok: false, error: { code: 'CONFIG_OVERRIDE_INVALID', issues: envIssues } };
       }
 
       const encryptedOverrides = encryptConfigSecrets(filteredOverrides);
@@ -3662,7 +3807,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
               envPolicy,
             });
             /** An omitted priority keeps the stored one, so a replace never reorders profiles. */
-            const requestedPriority = hasBroadManage ? priority : undefined;
+            const requestedPriority = hasBroadManage ? priority : null;
             return {
               draft: {
                 principalModel: principalModel(principalType),
@@ -3679,33 +3824,40 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
           expected.value,
         );
       } catch (error) {
-        return await writeFailureResponse(res, error, principalType, principalId);
+        const failure = await readWriteFailure(error, principalType, principalId);
+        if (failure) {
+          return { ok: false, error: failure };
+        }
+        throw error;
       }
 
       if (!outcome.written) {
         const stop = outcome.result;
         if (stop.status === 403) {
-          return forbiddenResponse(res);
+          return { ok: false, error: { code: 'FORBIDDEN' } };
         }
         if (stop.status === 404) {
-          return principalNotFoundResponse(res);
+          return { ok: false, error: { code: 'PRINCIPAL_NOT_FOUND' } };
         }
         if ('renameIssue' in stop) {
-          return invalidRenameResponse(res, stop.renameIssue);
+          return { ok: false, error: { code: 'CONFIG_RENAME_INVALID', reason: stop.renameIssue } };
         }
         if ('reentry' in stop) {
-          return secretReentryResponse(res, stop.reentry);
+          return {
+            ok: false,
+            error: { code: 'CONFIG_SECRET_REENTRY_REQUIRED', issues: stop.reentry },
+          };
         }
         if ('mcpReentry' in stop) {
-          return mcpReentryResponse(res, stop.mcpReentry);
+          return { ok: false, error: stop.mcpReentry };
         }
-        return invalidOverrideResponse(res, stop.issues);
+        return { ok: false, error: { code: 'CONFIG_OVERRIDE_INVALID', issues: stop.issues } };
       }
 
       const { record: config, previous } = outcome;
       const created = previous == null;
-      await invalidateCaches(user.tenantId, 'upsert');
-      await emitAudit(req, {
+      await invalidateCaches(writer.tenantId, 'upsert');
+      await emitAudit(writer.source, {
         action: created ? 'config.created' : 'config.updated',
         target: configTarget(principalType, principalId),
         metadata: {
@@ -3715,21 +3867,115 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
           ...(renames.renames.length > 0 && { renames: describeRenames(renames.renames) }),
         },
       });
-      return sendWrittenConfig(
-        res,
-        created ? 201 : 200,
+      return {
+        ok: true,
+        written: true,
+        created,
         config,
-        hasBroadManage ? FULL_READ_ACCESS : NO_READ_ACCESS,
-        await reportIgnored(config, scope.tenantId, { baseConfig, envPolicy, base: outcome.base }),
-        toWriteReport(
+        access: hasBroadManage ? FULL_READ_ACCESS : NO_READ_ACCESS,
+        ignored: await reportIgnored(config, scope.tenantId, {
+          baseConfig,
+          envPolicy,
+          base: outcome.base,
+        }),
+        report: toWriteReport(
           overrideSections.map((section) => [section]),
           skipped,
         ),
-      );
+      };
     } catch (error) {
       if (isFieldNameRejection(error)) {
-        return unstorableKeyResponse(res, 'upsertConfigOverrides');
+        return { ok: false, error: { code: 'CONFIG_KEY_NOT_STORABLE' } };
       }
+      throw error;
+    }
+  }
+
+  async function readNoop(
+    principalType: PrincipalType,
+    principalId: string,
+    noop: { skipped: readonly SkippedPart[]; access: ReadableSections },
+    expectedRevision?: ConfigRevision,
+  ): Promise<ConfigReplaceResult> {
+    const state = await readNoopState(principalType, principalId, expectedRevision);
+    if (!state.ok) {
+      return {
+        ok: false,
+        error: { code: 'CONFIG_VERSION_CONFLICT', currentRevision: state.currentRevision },
+      };
+    }
+    return {
+      ok: true,
+      written: false,
+      message: 'No actionable override sections provided',
+      stored: state.stored,
+      access: noop.access,
+      report: toWriteReport([], noop.skipped),
+    };
+  }
+
+  async function readWriteFailure(
+    error: unknown,
+    principalType: PrincipalType,
+    principalId: string,
+  ): Promise<ConfigWriteError | null> {
+    if (isConfigRevisionConflict(error)) {
+      return {
+        code: 'CONFIG_VERSION_CONFLICT',
+        currentRevision: await readCurrentRevision(
+          error.currentRevision,
+          principalType,
+          principalId,
+        ),
+      };
+    }
+    if (isConfigPathError(error)) {
+      return { code: 'CONFIG_PATH_INVALID', reason: error.reason };
+    }
+    return null;
+  }
+
+  function requestWriter(req: ServerRequest): ConfigWriter {
+    const user = getCapabilityUser(req);
+    return {
+      source: req,
+      tenantId: user?.tenantId,
+      grants: user && {
+        manage: () => hasConfigCapability(user, null, 'manage'),
+        assign: (type) => hasCapability(user, `assign:configs:${type}` as SystemCapability),
+      },
+    };
+  }
+
+  async function upsertConfigOverrides(req: ServerRequest, res: Response): Promise<Response> {
+    try {
+      const { principalType, principalId } = req.params as {
+        principalType: string;
+        principalId: string;
+      };
+      const { overrides, priority, expectedRevision, renames } = req.body as Omit<
+        ConfigReplaceInput,
+        'principalType' | 'principalId'
+      >;
+      const result = await replaceOverrides(
+        { principalType, principalId, overrides, priority, expectedRevision, renames },
+        requestWriter(req),
+      );
+      if (!result.ok) {
+        return configWriteFailure(res, result.error);
+      }
+      if (!result.written) {
+        return sendNoop(res, result.message, result.stored, result);
+      }
+      return sendWrittenConfig(
+        res,
+        result.created ? 201 : 200,
+        result.config,
+        result.access,
+        result.ignored,
+        result.report,
+      );
+    } catch (error) {
       logger.error('[adminConfig] upsertConfigOverrides error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to upsert config' });
     }
@@ -5201,18 +5447,21 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
   }
 
   return {
-    listConfigs,
-    getConfigMeta,
-    getBaseConfig,
-    getConfig,
-    upsertConfigOverrides,
-    patchConfigField,
-    tombstoneConfigField,
-    deleteConfigField,
-    applyConfigChanges: applyChanges,
-    deleteConfigOverrides,
-    toggleConfig,
-    updateConfigPriority,
-    reloadConfig,
+    handlers: {
+      listConfigs,
+      getConfigMeta,
+      getBaseConfig,
+      getConfig,
+      upsertConfigOverrides,
+      patchConfigField,
+      tombstoneConfigField,
+      deleteConfigField,
+      applyConfigChanges: applyChanges,
+      deleteConfigOverrides,
+      toggleConfig,
+      updateConfigPriority,
+      reloadConfig,
+    },
+    service: { replaceOverrides },
   };
 }

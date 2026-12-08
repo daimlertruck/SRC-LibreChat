@@ -1,6 +1,5 @@
 const express = require('express');
 const {
-  isAuditFailClosed,
   rejectUnsafeConfigKeys,
   createAdminConfigHandlers,
   allowBeforeTermsAcceptance,
@@ -20,17 +19,15 @@ const {
 const {
   getAppConfig,
   getCachedTools,
-  overrideCacheTtl,
   loadConfigModels,
   loadDefaultModels,
-  rederiveEndpoints,
   getEndpointsConfig,
   reloadConfigCaches,
   resolveConfigLayers,
-  invalidateConfigCaches,
 } = require('~/server/services/Config');
 const { availableTools, toolkits } = require('~/app/clients/tools');
 const { requireJwtAuth } = require('~/server/middleware');
+const { configDeps } = require('~/server/services/Admin');
 const db = require('~/models');
 
 const router = express.Router();
@@ -38,20 +35,11 @@ const router = express.Router();
 const requireAdminAccess = requireCapability(SystemCapabilities.ACCESS_ADMIN);
 
 const handlers = createAdminConfigHandlers({
-  listAllConfigs: db.listAllConfigs,
-  findConfigByPrincipal: db.findConfigByPrincipal,
-  writeConfigDocument: db.writeConfigDocument,
-  unsetConfigFieldTracked: db.unsetConfigFieldTracked,
-  deleteConfig: db.deleteConfig,
-  toggleConfigActiveTracked: db.toggleConfigActiveTracked,
-  setConfigPriority: db.setConfigPriority,
-  principalExists: db.principalExists,
+  ...configDeps,
   hasAnyConfigReadAccess,
   getReadableConfigSections,
   hasConfigCapability,
   hasCapability,
-  getAppConfig,
-  invalidateConfigCaches,
   reloadConfigCaches,
   syncInterfacePermissions: createInterfacePermissionSync({
     getAppConfig,
@@ -60,11 +48,6 @@ const handlers = createAdminConfigHandlers({
     recordAuditEntry: db.recordAuditEntry,
     getPartitionRole: db.getPartitionRole,
   }),
-  recordAuditEntry: db.recordAuditEntry,
-  auditFailClosed: isAuditFailClosed(process.env, false),
-  overrideCacheTtlMs: overrideCacheTtl,
-  overrideEnvAllowlist: process.env.CONFIG_OVERRIDE_ENV_ALLOWLIST,
-  rederiveEndpoints,
   isLangfusePromptSyncAvailable,
 });
 

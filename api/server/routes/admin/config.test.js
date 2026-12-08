@@ -38,6 +38,7 @@ const mockDb = {
   findPrincipalUser: jest.fn(async () => null),
   getUserPrincipals: jest.fn(async () => []),
   getApplicableConfigs: jest.fn(async () => []),
+  withRoleRecovery: jest.fn(() => ({})),
 };
 
 jest.mock('~/server/middleware', () => ({ requireJwtAuth: mockRequireJwtAuth }));
