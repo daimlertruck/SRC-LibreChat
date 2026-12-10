@@ -22,6 +22,15 @@ const index = standardCache.mock.calls.findIndex(([key]) => key === CacheKeys.RO
 const base = standardCache.mock.results[index].value;
 const shutdown = registerShutdownTask.mock.calls.find(([name]) => name === 'cache cleanup');
 
+it('reads a role again once its in-memory copy expires', async () => {
+  const cache = getLogStores(CacheKeys.ROLES);
+  await cache.set('USER', { permissions: { AGENTS: { CREATE: true } } });
+  jest.setSystemTime(Date.now() + 59_000);
+  expect(await cache.get('USER')).toEqual({ permissions: { AGENTS: { CREATE: true } } });
+  jest.setSystemTime(Date.now() + 2_000);
+  expect(await cache.get('USER')).toBeFalsy();
+});
+
 it('sweeps expired generations when Redis is enabled but roles are forced into memory', async () => {
   const cache = getLogStores(CacheKeys.ROLES);
   cache.configure(1000);

@@ -1,6 +1,6 @@
 import { Keyv } from 'keyv';
 import type { RoleChangeCursor, RoleChangeToken } from '@librechat/data-schemas';
-import { createRegionalRoleCache, startRoleCacheInvalidation } from './roles';
+import { createRegionalRoleCache, getRoleCacheTtl, startRoleCacheInvalidation } from './roles';
 
 const config = { enabled: true, ttlMs: 60_000, retryDelayMs: 100, maxAwaitTimeMs: 100 };
 
@@ -21,6 +21,16 @@ function fixture() {
   const cache = createRegionalRoleCache({ cache: base, onError, now: () => time });
   return { base, cache, onError, advance: (ms: number) => (time += ms) };
 }
+
+describe('role cache expiry', () => {
+  it.each([
+    ['without Redis', false, [], 60_000],
+    ['with Redis and roles forced into memory', true, ['ROLES'], 60_000],
+    ['with Redis', true, [], 0],
+  ])('%s', (_label, USE_REDIS, FORCED_IN_MEMORY_CACHE_NAMESPACES, ttl) => {
+    expect(getRoleCacheTtl({ USE_REDIS, FORCED_IN_MEMORY_CACHE_NAMESPACES })).toBe(ttl);
+  });
+});
 
 describe('regional role cache generations', () => {
   it('preserves legacy behavior until explicitly enabled', async () => {

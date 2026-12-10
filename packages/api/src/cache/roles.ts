@@ -23,14 +23,24 @@ export function reportRoleCacheInvalidation(reason: 'connected' | 'change'): voi
   logger.info('[roleCache] Regional generation invalidated', { reason });
 }
 
+type RolePlacement = Pick<typeof cacheConfig, 'USE_REDIS' | 'FORCED_IN_MEMORY_CACHE_NAMESPACES'>;
+
+const NO_EXPIRY = 0;
+const { ttlMs: LOCAL_TTL } = roleCacheConfigSchema.parse({});
+
 /** Redis deployments may still keep the role namespace in a local Map. */
+function isLocal(config: RolePlacement): boolean {
+  return !config.USE_REDIS || config.FORCED_IN_MEMORY_CACHE_NAMESPACES?.includes(CacheKeys.ROLES);
+}
+
+export function getRoleCacheTtl(config: RolePlacement): number {
+  return isLocal(config) ? LOCAL_TTL : NO_EXPIRY;
+}
+
 export function shouldSweepMemoryCaches(
-  config: Pick<typeof cacheConfig, 'CI' | 'USE_REDIS' | 'FORCED_IN_MEMORY_CACHE_NAMESPACES'>,
+  config: RolePlacement & Pick<typeof cacheConfig, 'CI'>,
 ): boolean {
-  return (
-    !config.CI &&
-    (!config.USE_REDIS || config.FORCED_IN_MEMORY_CACHE_NAMESPACES?.includes(CacheKeys.ROLES))
-  );
+  return !config.CI && isLocal(config);
 }
 
 export interface RegionalRoleCache extends CacheStore {

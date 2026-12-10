@@ -13,6 +13,7 @@ const {
   auditCacheStores,
   formatMemoryUsage,
   createSingleFlight,
+  getRoleCacheTtl,
   createRegionalRoleCache,
   reportRoleCacheError,
   shouldSweepMemoryCaches,
@@ -27,7 +28,7 @@ const disabledCache = {
   clear: async () => undefined,
 };
 
-const roleCacheBase = standardCache(CacheKeys.ROLES);
+const roleCacheBase = standardCache(CacheKeys.ROLES, getRoleCacheTtl(cacheConfig));
 const namespaces = {
   [ViolationTypes.GENERAL]: new Keyv({ store: logFile, namespace: 'violations' }),
   [ViolationTypes.LOGINS]: violationCache(ViolationTypes.LOGINS),
