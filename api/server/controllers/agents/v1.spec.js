@@ -29,6 +29,7 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 
 // Only mock the dependencies that are not database-related
 jest.mock('~/server/services/Config', () => ({
+  getAppConfig: jest.fn().mockResolvedValue({}),
   getCachedTools: jest.fn().mockResolvedValue({
     web_search: true,
     execute_code: true,
@@ -126,6 +127,7 @@ const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const { promptService } = require('~/server/services/Prompts');
+const { getAppConfig } = require('~/server/services/Config');
 const db = require('~/models');
 
 /**
@@ -3672,7 +3674,9 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(refreshSpy).not.toHaveBeenCalled();
 
         mockReq.query = { sort: 'trending' };
-        mockReq.config = { interfaceConfig: { marketplace: { trending: { windowDays: 14 } } } };
+        getAppConfig.mockResolvedValueOnce({
+          interfaceConfig: { marketplace: { trending: { windowDays: 14 } } },
+        });
         await getListAgentsHandler(mockReq, mockRes);
 
         expect(await refreshed).toEqual({ windowDays: 14 });

@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { logger, scopedCacheKey } from '@librechat/data-schemas';
 import { resolveMarketplaceTrending } from 'librechat-data-provider';
-import type { ResourceLockAcquireData, ResourceLockReleaseData } from '@librechat/data-schemas';
+import type {
+  AppConfig,
+  ResourceLockAcquireData,
+  ResourceLockReleaseData,
+} from '@librechat/data-schemas';
 import type { AgentSortOption } from 'librechat-data-provider';
 
 /**
@@ -91,7 +95,7 @@ export const MARKETPLACE_TRENDING_LOCK_KEY = 'marketplace:trending';
 
 export interface MarketplaceTrendingRefresh {
   sort?: AgentSortOption;
-  config?: Parameters<typeof resolveMarketplaceTrending>[0];
+  getAppConfig: () => Promise<Pick<AppConfig, 'interfaceConfig'>>;
   acquireResourceLock: (data: ResourceLockAcquireData) => Promise<boolean>;
   releaseResourceLock: (data: ResourceLockReleaseData) => Promise<boolean>;
   refreshAgentUsage: (options: { windowDays: number }) => Promise<unknown>;
@@ -99,7 +103,7 @@ export interface MarketplaceTrendingRefresh {
 
 export async function refreshMarketplaceTrending({
   sort,
-  config,
+  getAppConfig,
   acquireResourceLock,
   releaseResourceLock,
   refreshAgentUsage,
@@ -107,14 +111,17 @@ export async function refreshMarketplaceTrending({
   if (sort !== 'trending') {
     return false;
   }
-  const { windowDays, refreshMinutes } = resolveMarketplaceTrending(config);
   const lock = { key: scopedCacheKey(MARKETPLACE_TRENDING_LOCK_KEY), ownerId: randomUUID() };
+  let windowDays: number;
   try {
-    if (!(await acquireResourceLock({ ...lock, ttlMs: refreshMinutes * 60_000 }))) {
+    const { interfaceConfig } = await getAppConfig();
+    const trending = resolveMarketplaceTrending(interfaceConfig?.marketplace);
+    if (!(await acquireResourceLock({ ...lock, ttlMs: trending.refreshMinutes * 60_000 }))) {
       return false;
     }
+    windowDays = trending.windowDays;
   } catch (error) {
-    logger.warn('[marketplace] Trending refresh lease unavailable', error);
+    logger.warn('[marketplace] Trending refresh could not start', error);
     return false;
   }
   try {

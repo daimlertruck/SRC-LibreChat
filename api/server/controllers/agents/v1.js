@@ -95,7 +95,7 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { filterFile } = require('~/server/services/Files/process');
-const { getCachedTools } = require('~/server/services/Config');
+const { getAppConfig, getCachedTools } = require('~/server/services/Config');
 const {
   createMCPPermissionContext,
   resolveConfigServers,
@@ -1750,7 +1750,7 @@ const getListAgentsHandler = async (req, res) => {
     const sortMode = listQuery.sort;
     void refreshMarketplaceTrending({
       sort: sortMode,
-      config: req.config?.interfaceConfig?.marketplace,
+      getAppConfig,
       acquireResourceLock: db.acquireResourceLock,
       releaseResourceLock: db.releaseResourceLock,
       refreshAgentUsage: db.refreshAgentUsage,

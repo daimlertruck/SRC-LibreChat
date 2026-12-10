@@ -1,4 +1,5 @@
 import { tenantStorage } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import {
   AGENT_SORT_CURSOR_ERROR_CODE,
   AGENT_SORT_OPTIONS,
@@ -69,6 +70,7 @@ describe('mapMarketplaceListError', () => {
 
 describe('refreshMarketplaceTrending', () => {
   const setup = (acquired: boolean | Error = true, refreshed: unknown = { ranked: 1 }) => ({
+    getAppConfig: jest.fn(async (): Promise<Pick<AppConfig, 'interfaceConfig'>> => ({})),
     acquireResourceLock: jest.fn(async () => {
       if (acquired instanceof Error) {
         throw acquired;
@@ -90,6 +92,7 @@ describe('refreshMarketplaceTrending', () => {
       expect(await refreshMarketplaceTrending({ sort, ...deps })).toBe(false);
     }
     expect(await refreshMarketplaceTrending(deps)).toBe(false);
+    expect(deps.getAppConfig).not.toHaveBeenCalled();
     expect(deps.acquireResourceLock).not.toHaveBeenCalled();
     expect(deps.refreshAgentUsage).not.toHaveBeenCalled();
   });
@@ -106,11 +109,10 @@ describe('refreshMarketplaceTrending', () => {
 
   test('follows the configured window and refresh interval', async () => {
     const deps = setup();
-    await refreshMarketplaceTrending({
-      sort: 'trending',
-      config: { trending: { windowDays: 30, refreshMinutes: 15 } },
-      ...deps,
+    deps.getAppConfig.mockResolvedValue({
+      interfaceConfig: { marketplace: { trending: { windowDays: 30, refreshMinutes: 15 } } },
     });
+    await refreshMarketplaceTrending({ sort: 'trending', ...deps });
     expect(deps.acquireResourceLock).toHaveBeenCalledWith(
       expect.objectContaining({ ttlMs: 15 * 60_000 }),
     );
@@ -140,6 +142,14 @@ describe('refreshMarketplaceTrending', () => {
       { key: string; ownerId: string },
     ];
     expect(deps.releaseResourceLock).toHaveBeenCalledWith({ key, ownerId });
+  });
+
+  test('does not refresh when the config cannot be read', async () => {
+    const deps = setup();
+    deps.getAppConfig.mockRejectedValue(new Error('config unavailable'));
+    expect(await refreshMarketplaceTrending({ sort: 'trending', ...deps })).toBe(false);
+    expect(deps.acquireResourceLock).not.toHaveBeenCalled();
+    expect(deps.refreshAgentUsage).not.toHaveBeenCalled();
   });
 
   test('does not refresh when the lease cannot be read', async () => {
